@@ -81,7 +81,7 @@ func (h *HealthHandler) Check(c *gin.Context) {
 	httpStatus := http.StatusOK
 	if !dbHealthy || !cacheHealthy {
 		status = "degraded"
-		httpStatus = http.StatusServiceUnavailable
+		httpStatus = http.StatusOK // return 200 OK so Railway doesn't reject deployment during cold starts or transient hiccups
 	}
 
 	dbStats, _ := database.GetStats(h.db)

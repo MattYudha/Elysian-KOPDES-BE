@@ -17,6 +17,7 @@ import (
 	"github.com/Elysian-Rebirth/backend-go/internal/delivery/http/routes"
 	"github.com/Elysian-Rebirth/backend-go/migrations"
 	"github.com/pressly/goose/v3"
+	"gorm.io/gorm"
 
 	"github.com/Elysian-Rebirth/backend-go/internal/infrastructure/agent"
 	"github.com/Elysian-Rebirth/backend-go/internal/infrastructure/blockchain"
@@ -67,13 +68,19 @@ func main() {
 	log.Printf("Configuration loaded")
 	log.Printf("Environment: %s", cfg.Server.Environment)
 
-	db, err := database.NewPostgresDB(cfg)
-	if err != nil {
-		log.Fatalf("Failed to connect to database: %v", err)
+	var db *gorm.DB
+	for i := 1; i <= 15; i++ {
+		db, err = database.NewPostgresDB(cfg)
+		if err == nil {
+			if err = database.HealthCheck(db); err == nil {
+				break
+			}
+		}
+		log.Printf("Waiting for database to be ready... (Attempt %d/15): %v", i, err)
+		time.Sleep(3 * time.Second)
 	}
-
-	if err := database.HealthCheck(db); err != nil {
-		log.Fatalf("Database health check failed: %v", err)
+	if err != nil {
+		log.Fatalf("Failed to connect to database after retries: %v", err)
 	}
 	log.Printf("Database is healthy")
 
@@ -105,9 +112,17 @@ func main() {
 		log.Fatalf("Failed to get DB instance for goose: %v", err)
 	}
 
-	redisCache, err := cache.NewRedisCache(cfg)
+	var redisCache cache.Cache
+	for i := 1; i <= 15; i++ {
+		redisCache, err = cache.NewRedisCache(cfg)
+		if err == nil {
+			break
+		}
+		log.Printf("Waiting for Redis to be ready... (Attempt %d/15): %v", i, err)
+		time.Sleep(3 * time.Second)
+	}
 	if err != nil {
-		log.Fatalf("failed to connect to Redis: %v", err)
+		log.Fatalf("failed to connect to Redis after retries: %v", err)
 	}
 	log.Printf("Redis connection established")
 
