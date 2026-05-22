@@ -42,25 +42,36 @@ func (r *SwarmRepository) Update(ctx context.Context, task *domain.SwarmTask) er
 	return nil
 }
 
-func (r *SwarmRepository) ListByTenant(ctx context.Context, tenantID string, limit, offset int) ([]*domain.SwarmTask, int64, error) {
+func (r *SwarmRepository) ListByTenant(ctx context.Context, tenantID string, documentID string, limit, offset int) ([]*domain.SwarmTask, int64, error) {
 	var tasks []*domain.SwarmTask
 	var total int64
 
 	// 1. Separate Count Query to avoid GORM v2 statement mutation bugs
-	if err := r.db.WithContext(ctx).
+	queryCount := r.db.WithContext(ctx).
 		Model(&domain.SwarmTask{}).
 		Joins("JOIN documents ON documents.id = swarm_tasks.document_id").
-		Where("documents.tenant_id = ?", tenantID).
-		Count(&total).Error; err != nil {
+		Where("documents.tenant_id = ?", tenantID)
+
+	if documentID != "" {
+		queryCount = queryCount.Where("swarm_tasks.document_id = ?", documentID)
+	}
+
+	if err := queryCount.Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
 
 	// 2. Separate Find Query to fetch the actual tasks cleanly
-	err := r.db.WithContext(ctx).
+	queryFind := r.db.WithContext(ctx).
 		Table("swarm_tasks").
 		Select("swarm_tasks.*").
 		Joins("JOIN documents ON documents.id = swarm_tasks.document_id").
-		Where("documents.tenant_id = ?", tenantID).
+		Where("documents.tenant_id = ?", tenantID)
+
+	if documentID != "" {
+		queryFind = queryFind.Where("swarm_tasks.document_id = ?", documentID)
+	}
+
+	err := queryFind.
 		Limit(limit).
 		Offset(offset).
 		Order("swarm_tasks.created_at DESC").

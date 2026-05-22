@@ -2,27 +2,21 @@ package agent
 
 import (
 	"context"
-	"fmt"
 
 	sdkagent "github.com/Ingenimax/agent-sdk-go/pkg/agent"
 	"github.com/Ingenimax/agent-sdk-go/pkg/memory"
-	"github.com/google/generative-ai-go/genai"
-	"google.golang.org/api/option"
+	"github.com/Elysian-Rebirth/backend-go/internal/infrastructure/minimax"
 )
 
 type AgentFactory struct {
-	client    *genai.Client // Singleton Client
+	client    *minimax.Client
 	apiKey    string
 	redisAddr string
 }
 
-// NewAgentFactory initializes the factory AND the GenAI client connection ONCE.
+// NewAgentFactory initializes the factory with the MiniMax client.
 func NewAgentFactory(ctx context.Context, apiKey, redisAddr string) (*AgentFactory, error) {
-	// Initialize Singleton Client Here
-	client, err := genai.NewClient(ctx, option.WithAPIKey(apiKey))
-	if err != nil {
-		return nil, fmt.Errorf("failed to create GenAI client: %w", err)
-	}
+	client := minimax.NewClient(apiKey)
 
 	return &AgentFactory{
 		client:    client,
@@ -33,25 +27,17 @@ func NewAgentFactory(ctx context.Context, apiKey, redisAddr string) (*AgentFacto
 
 // Close should be called when shutting down the application
 func (f *AgentFactory) Close() error {
-	if f.client != nil {
-		return f.client.Close()
-	}
 	return nil
 }
 
 func (f *AgentFactory) CreateAgent(executionID string, systemPrompt string) (*sdkagent.Agent, error) {
-	// 1. Init Adapter with Reused Client
-	// Notice we pass f.client, NOT creating a new one.
-	llmProvider, err := NewGeminiStudioAdapter(f.client, "gemini-2.5-flash")
+	llmProvider, err := NewMiniMaxAdapter(f.client, "MiniMax-M2.5")
 	if err != nil {
 		return nil, err
 	}
 
-	// 2. Init Memory (Linked to Execution ID)
-	// Fallback to simple buffer as RedisBuffer signature is unverified
 	mem := memory.NewConversationBuffer()
 
-	// 3. Create Agent
 	return sdkagent.NewAgent(
 		sdkagent.WithLLM(llmProvider),
 		sdkagent.WithMemory(mem),

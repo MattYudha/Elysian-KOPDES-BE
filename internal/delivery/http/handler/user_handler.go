@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"encoding/json"
 	"net/http"
 	"strconv"
 	"time"
@@ -25,8 +26,10 @@ func NewUserHandler(userRepo repository.UserRepository) *UserHandler {
 
 // Request and Response structs
 type UpdateUserRequest struct {
-	Name      string  `json:"name" validate:"min=2,max=100"`
-	AvatarURL *string `json:"avatar_url"`
+	Name      string   `json:"name" validate:"min=2,max=100"`
+	AvatarURL *string  `json:"avatar_url"`
+	Bio       *string  `json:"bio"`
+	Links     []string `json:"links"`
 }
 
 type UserResponse struct {
@@ -34,6 +37,8 @@ type UserResponse struct {
 	Email     string    `json:"email"`
 	Name      string    `json:"name"`
 	AvatarURL *string   `json:"avatar_url,omitempty"`
+	Bio       string    `json:"bio"`
+	Links     []string  `json:"links"`
 	IsActive  bool      `json:"is_active"`
 	CreatedAt time.Time `json:"created_at"`
 }
@@ -147,16 +152,37 @@ func (h *UserHandler) GetByEmail(c *gin.Context) {
 func (h *UserHandler) GetMe(c *gin.Context) {
 	currentUser := middleware.MustGetUserFromContext(c)
 
-	// Fetch fresh user data with roles (Repository has Preload)
+	// Fetch fresh user data
 	user, err := h.userRepo.FindByID(c.Request.Context(), currentUser.ID.String())
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, ErrorResponse{Error: "Failed to fetch user profile"})
 		return
 	}
 
+	// Fetch extended profile (bio, links)
+	profile, err := h.userRepo.GetProfile(c.Request.Context(), user.ID.String())
+	if err != nil {
+		profile = &domain.UserProfile{Bio: "", LinksJSON: []byte("[]")}
+	}
+
+	// Decode links JSON
+	var links []string
+	if err := json.Unmarshal(profile.LinksJSON, &links); err != nil {
+		links = []string{}
+	}
+
 	c.JSON(http.StatusOK, gin.H{
 		"status": "success",
-		"data":   user,
+		"data": gin.H{
+			"id":         user.ID.String(),
+			"email":      user.Email,
+			"full_name":  user.FullName,
+			"avatar_url": user.AvatarURL,
+			"bio":        profile.Bio,
+			"links":      links,
+			"created_at": user.CreatedAt,
+			"updated_at": user.UpdatedAt,
+		},
 	})
 }
 
@@ -182,6 +208,7 @@ func (h *UserHandler) UpdateMe(c *gin.Context) {
 		return
 	}
 
+	// Update core user fields
 	if req.Name != "" {
 		user.FullName = req.Name
 	}
@@ -194,6 +221,32 @@ func (h *UserHandler) UpdateMe(c *gin.Context) {
 		return
 	}
 
+	// Upsert extended profile (bio + links)
+	uid := user.ID
+	profile := &domain.UserProfile{
+		UserID: uid,
+		Bio:    "",
+	}
+	if req.Bio != nil {
+		profile.Bio = *req.Bio
+	}
+
+	// Encode links to JSON
+	links := req.Links
+	if links == nil {
+		links = []string{}
+	}
+	linksJSON, err := json.Marshal(links)
+	if err != nil {
+		linksJSON = []byte("[]")
+	}
+	profile.LinksJSON = datatypes.JSON(linksJSON)
+
+	if err := h.userRepo.UpdateProfile(c.Request.Context(), profile); err != nil {
+		c.JSON(http.StatusInternalServerError, ErrorResponse{Error: "Failed to update extended profile"})
+		return
+	}
+
 	c.JSON(http.StatusOK, UpdateUserResponse{
 		Message: "Profile updated successfully",
 		User: UserResponse{
@@ -201,6 +254,8 @@ func (h *UserHandler) UpdateMe(c *gin.Context) {
 			Email:     user.Email,
 			Name:      user.FullName,
 			AvatarURL: &user.AvatarURL,
+			Bio:       profile.Bio,
+			Links:     links,
 		},
 	})
 }

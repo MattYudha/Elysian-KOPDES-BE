@@ -9,12 +9,11 @@ import (
 
 	"github.com/Elysian-Rebirth/backend-go/internal/domain"
 	"github.com/Elysian-Rebirth/backend-go/internal/infrastructure/database"
+	"github.com/Elysian-Rebirth/backend-go/internal/infrastructure/minimax"
 	"github.com/Elysian-Rebirth/backend-go/internal/infrastructure/parsing"
 	"github.com/Elysian-Rebirth/backend-go/internal/infrastructure/storage"
-	"github.com/google/generative-ai-go/genai"
 	"github.com/google/uuid"
 	"github.com/hibiken/asynq"
-	"google.golang.org/api/option"
 )
 
 // Task names
@@ -248,7 +247,7 @@ func (h *DocumentTaskHandler) HandleEmbedDocument(ctx context.Context, t *asynq.
 	// 8. Update status to ready, preserving metadata but removing extracted_text to save DB storage space
 	delete(metadata, "extracted_text")
 	metadata["chunks_count"] = len(docChunks)
-	metadata["model"] = "text-embedding-004"
+	metadata["model"] = "embo-01"
 	metadata["parser"] = "docling"
 
 	if err := h.docRepo.UpdateStatus(ctx, docID, "ready", metadata); err != nil {
@@ -265,28 +264,8 @@ func (h *DocumentTaskHandler) failDoc(ctx context.Context, docID uuid.UUID, reas
 	_ = h.docRepo.UpdateStatus(ctx, docID, "failed", map[string]interface{}{"error": reason})
 }
 
-// batchEmbed sends all chunk texts to Gemini text-embedding-004 in a single batch call.
+// batchEmbed sends all chunk texts to MiniMax embo-01 in a single batch call.
 func (h *DocumentTaskHandler) batchEmbed(ctx context.Context, texts []string) ([][]float32, error) {
-	client, err := genai.NewClient(ctx, option.WithAPIKey(h.geminiAPIKey))
-	if err != nil {
-		return nil, fmt.Errorf("Gemini client init failed: %w", err)
-	}
-	defer client.Close()
-
-	em := client.EmbeddingModel("text-embedding-004")
-	batch := em.NewBatch()
-	for _, text := range texts {
-		batch.AddContent(genai.Text(text))
-	}
-
-	resp, err := em.BatchEmbedContents(ctx, batch)
-	if err != nil {
-		return nil, fmt.Errorf("Gemini BatchEmbedContents failed: %w", err)
-	}
-
-	embeddings := make([][]float32, len(resp.Embeddings))
-	for i, e := range resp.Embeddings {
-		embeddings[i] = e.Values
-	}
-	return embeddings, nil
+	minimaxClient := minimax.NewClient(h.geminiAPIKey)
+	return minimaxClient.EmbedBatch(ctx, texts, "db")
 }

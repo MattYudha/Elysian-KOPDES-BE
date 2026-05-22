@@ -131,6 +131,12 @@ func (h *BlockchainHandler) Verify(c *gin.Context) {
 		return
 	}
 
+	// Update DB if verified to heal any out-of-sync status
+	if verified && task.BlockchainStat != "VERIFIED" {
+		task.BlockchainStat = "VERIFIED"
+		_ = h.swarmRepo.Update(c.Request.Context(), task)
+	}
+
 	// 2. Fetch Active Log details from Smart Contract
 	logEntry, err := h.bcService.GetActiveLog(c.Request.Context(), task.ID)
 	if err != nil {

@@ -6,9 +6,8 @@ import (
 
 	"github.com/Elysian-Rebirth/backend-go/internal/domain"
 	"github.com/Elysian-Rebirth/backend-go/internal/middleware"
+	"github.com/Elysian-Rebirth/backend-go/internal/infrastructure/minimax"
 	"github.com/gin-gonic/gin"
-	"github.com/google/generative-ai-go/genai"
-	"google.golang.org/api/option"
 )
 
 // RAGSearchHandler performs Hybrid RAG Search.
@@ -111,16 +110,6 @@ func (h *RAGSearchHandler) Search(c *gin.Context) {
 // getQueryEmbedding calls Gemini text-embedding-004 to produce a 1536-dim vector
 // for the user's query. This vector is then used in the HNSW cosine similarity search.
 func (h *RAGSearchHandler) getQueryEmbedding(ctx context.Context, query string) ([]float32, error) {
-	client, err := genai.NewClient(ctx, option.WithAPIKey(h.geminiAPIKey))
-	if err != nil {
-		return nil, err
-	}
-	defer client.Close()
-
-	em := client.EmbeddingModel("text-embedding-004")
-	resp, err := em.EmbedContent(ctx, genai.Text(query))
-	if err != nil {
-		return nil, err
-	}
-	return resp.Embedding.Values, nil
+	minimaxClient := minimax.NewClient(h.geminiAPIKey)
+	return minimaxClient.EmbedQuery(ctx, query)
 }

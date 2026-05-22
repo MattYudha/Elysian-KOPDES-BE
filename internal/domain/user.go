@@ -17,6 +17,16 @@ type User struct {
 	UpdatedAt    time.Time `json:"updated_at"`
 }
 
+// UserProfile stores extended profile data (bio, social links)
+// Stored in the user_profiles table — one-to-one with users.
+type UserProfile struct {
+	UserID    uuid.UUID      `gorm:"type:uuid;primaryKey" json:"user_id"`
+	Bio       string         `gorm:"type:text;default:''" json:"bio"`
+	LinksJSON datatypes.JSON `gorm:"type:jsonb;default:'[]'" json:"links"`
+	CreatedAt time.Time      `json:"created_at"`
+	UpdatedAt time.Time      `json:"updated_at"`
+}
+
 type UserPreferences struct {
 	UserID               uuid.UUID      `gorm:"type:uuid;primaryKey" json:"user_id"`
 	Appearance           string         `gorm:"type:varchar(50);default:'system'" json:"appearance"`

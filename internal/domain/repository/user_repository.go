@@ -16,4 +16,6 @@ type UserRepository interface {
 	ExistsByEmail(ctx context.Context, email string) (bool, error)
 	GetPreferences(ctx context.Context, userID string) (*domain.UserPreferences, error)
 	UpdatePreferences(ctx context.Context, prefs *domain.UserPreferences) error
+	GetProfile(ctx context.Context, userID string) (*domain.UserProfile, error)
+	UpdateProfile(ctx context.Context, profile *domain.UserProfile) error
 }

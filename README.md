@@ -127,6 +127,13 @@ be/
 | Contract | `0x50d7A710C1a06b15Ee61669007279E03E4B2f233` |
 | Deployer | `0x03252339418744A98F03D4ED979dF36Cd75308D4` |
 
+### EIP-1559 Dynamic Gas Transaction:
+Sistem menggunakan transaksi tipe **EIP-1559 Dynamic Fee** untuk menjamin transaksi terkirim dengan cepat dan tidak *stuck* di mempool Sepolia. Estimasi gas fee ditentukan secara dinamis:
+- **Base Fee:** Didapatkan langsung dari block header terbaru.
+- **Tip Cap (Max Priority Fee):** Menggunakan estimasi dari client RPC go-ethereum dengan batas minimum (safety floor) 1.5 Gwei.
+- **Fee Cap:** Dihitung sebagai `(2 * Base Fee) + Tip Cap`.
+
+
 ### Config (`config.yml`):
 ```yaml
 blockchain:

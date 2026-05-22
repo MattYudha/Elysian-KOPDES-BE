@@ -266,7 +266,7 @@ func main() {
 	}
 
 	// Register Swarm task handlers
-	swarmTaskHandler := swarm.NewSwarmTaskHandler(swarmRepo, bcService)
+	swarmTaskHandler := swarm.NewSwarmTaskHandler(swarmRepo, bcService, redisCache)
 	asynqWorker.RegisterHandler(swarm.TypeCommitSwarmToBlockchain, swarmTaskHandler.HandleCommitSwarmToBlockchain)
 	log.Printf("Asynq Swarm Worker handlers registered")
 

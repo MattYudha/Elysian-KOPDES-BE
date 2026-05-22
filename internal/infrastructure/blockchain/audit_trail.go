@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"fmt"
+	"log"
 	"math/big"
 	"strings"
 	"time"
@@ -155,7 +156,7 @@ func (s *AuditTrailService) GetActiveLog(ctx context.Context, taskID string) (ma
 	}, nil
 }
 
-// sendTransaction builds and sends a raw transaction
+// sendTransaction builds and sends a raw transaction using EIP-1559 dynamic fee pricing
 func (s *AuditTrailService) sendTransaction(ctx context.Context, data []byte) (string, error) {
 	publicKey := s.privateKey.Public()
 	publicKeyECDSA, ok := publicKey.(*ecdsa.PublicKey)
@@ -170,23 +171,69 @@ func (s *AuditTrailService) sendTransaction(ctx context.Context, data []byte) (s
 		return "", fmt.Errorf("failed to get nonce: %w", err)
 	}
 
-	gasPrice, err := s.client.SuggestGasPrice(ctx)
+	// 1. Get EIP-1559 gas fee parameters: tip cap and base fee
+	tip, err := s.client.SuggestGasTipCap(ctx)
 	if err != nil {
-		return "", fmt.Errorf("failed to get gas price: %w", err)
+		return "", fmt.Errorf("failed to get gas tip cap: %w", err)
 	}
 
-	gasLimit := uint64(300000)
+	// Add 50% safety margin to the tip cap to prioritize the transaction in the mempool
+	tipBuffer := new(big.Int).Div(new(big.Int).Mul(tip, big.NewInt(150)), big.NewInt(100))
+	
+	// Ensure a minimum tip cap of 1.5 Gwei for reliable testnet inclusion
+	minTip := big.NewInt(1500000000)
+	if tipBuffer.Cmp(minTip) < 0 {
+		tipBuffer = minTip
+	}
+
+	header, err := s.client.HeaderByNumber(ctx, nil)
+	if err != nil {
+		return "", fmt.Errorf("failed to get latest block header: %w", err)
+	}
+	if header.BaseFee == nil {
+		return "", fmt.Errorf("base fee is nil in block header")
+	}
+
+	// MaxFeePerGas = (BaseFee * 2) + Tip
+	maxFeePerGas := new(big.Int).Add(
+		new(big.Int).Mul(header.BaseFee, big.NewInt(2)),
+		tipBuffer,
+	)
+
+	gasLimit, err := s.client.EstimateGas(ctx, ethereum.CallMsg{
+		From: fromAddress,
+		To:   &s.contract,
+		Data: data,
+	})
+	if err != nil {
+		log.Printf("[Blockchain] Gas estimation failed: %v. Using fallback of 800,000.", err)
+		gasLimit = uint64(800000)
+	} else {
+		// Add 20% safety margin
+		gasLimit = gasLimit * 12 / 10
+	}
 
 	value := big.NewInt(0)
-
-	tx := types.NewTransaction(nonce, s.contract, value, gasLimit, gasPrice, data)
 
 	chainID, err := s.client.NetworkID(ctx)
 	if err != nil {
 		return "", fmt.Errorf("failed to get chain ID: %w", err)
 	}
 
-	signedTx, err := types.SignTx(tx, types.NewEIP155Signer(chainID), s.privateKey)
+	// 2. Build EIP-1559 Dynamic Fee Transaction
+	txData := &types.DynamicFeeTx{
+		ChainID:   chainID,
+		Nonce:     nonce,
+		GasTipCap: tipBuffer,
+		GasFeeCap: maxFeePerGas,
+		Gas:       gasLimit,
+		To:        &s.contract,
+		Value:     value,
+		Data:      data,
+	}
+	tx := types.NewTx(txData)
+
+	signedTx, err := types.SignTx(tx, types.LatestSignerForChainID(chainID), s.privateKey)
 	if err != nil {
 		return "", fmt.Errorf("failed to sign transaction: %w", err)
 	}

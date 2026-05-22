@@ -9,29 +9,20 @@ import (
 	"time"
 
 	"github.com/Elysian-Rebirth/backend-go/internal/domain"
+	"github.com/Elysian-Rebirth/backend-go/internal/infrastructure/minimax"
 	"github.com/Elysian-Rebirth/backend-go/internal/infrastructure/telemetry"
 	"github.com/Elysian-Rebirth/backend-go/internal/usecase/engine"
-	"github.com/google/generative-ai-go/genai"
-	"google.golang.org/api/option"
 )
 
 type RAGRetrieverHandler struct {
-	docRepo    domain.DocumentRepository
-	gemini     *genai.Client
-	embedModel *genai.EmbeddingModel
+	docRepo domain.DocumentRepository
+	apiKey  string
 }
 
 func NewRAGRetrieverHandler(docRepo domain.DocumentRepository, apiKey string) (*RAGRetrieverHandler, error) {
-	client, err := genai.NewClient(context.Background(), option.WithAPIKey(apiKey))
-	if err != nil {
-		return nil, err
-	}
-	em := client.EmbeddingModel("text-embedding-004")
-
 	return &RAGRetrieverHandler{
-		docRepo:    docRepo,
-		gemini:     client,
-		embedModel: em,
+		docRepo: docRepo,
+		apiKey:  apiKey,
 	}, nil
 }
 
@@ -128,10 +119,6 @@ func (h *RAGRetrieverHandler) Execute(ctx *engine.ExecutionContext, node engine.
 }
 
 func (h *RAGRetrieverHandler) embedQuery(ctx context.Context, tenantID string, query string) ([]float32, error) {
-	resp, err := h.embedModel.EmbedContent(ctx, genai.Text(query))
-	if err != nil {
-		return nil, err
-	}
-
-	return resp.Embedding.Values, nil
+	minimaxClient := minimax.NewClient(h.apiKey)
+	return minimaxClient.EmbedQuery(ctx, query)
 }

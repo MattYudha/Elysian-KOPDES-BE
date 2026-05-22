@@ -151,8 +151,9 @@ func (h *SwarmHandler) List(c *gin.Context) {
 	tenantID := middleware.MustGetTenantIDFromContext(c)
 	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "10"))
 	offset, _ := strconv.Atoi(c.DefaultQuery("offset", "0"))
+	documentID := c.Query("document_id")
 
-	tasks, total, err := h.swarmUsecase.ListSwarmTasks(c.Request.Context(), tenantID, limit, offset)
+	tasks, total, err := h.swarmUsecase.ListSwarmTasks(c.Request.Context(), tenantID, documentID, limit, offset)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return

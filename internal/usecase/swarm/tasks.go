@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Elysian-Rebirth/backend-go/internal/infrastructure/blockchain"
+	"github.com/Elysian-Rebirth/backend-go/internal/infrastructure/cache"
 	"github.com/Elysian-Rebirth/backend-go/internal/repository/postgres"
 	"github.com/hibiken/asynq"
 )
@@ -42,12 +43,14 @@ func NewCommitSwarmToBlockchainTask(taskID, rationaleHash, consensusHash string)
 type SwarmTaskHandler struct {
 	swarmRepo         *postgres.SwarmRepository
 	blockchainService *blockchain.AuditTrailService
+	redis             cache.Cache
 }
 
-func NewSwarmTaskHandler(swarmRepo *postgres.SwarmRepository, bcService *blockchain.AuditTrailService) *SwarmTaskHandler {
+func NewSwarmTaskHandler(swarmRepo *postgres.SwarmRepository, bcService *blockchain.AuditTrailService, redis cache.Cache) *SwarmTaskHandler {
 	return &SwarmTaskHandler{
 		swarmRepo:         swarmRepo,
 		blockchainService: bcService,
+		redis:             redis,
 	}
 }
 
@@ -80,6 +83,7 @@ func (h *SwarmTaskHandler) HandleCommitSwarmToBlockchain(ctx context.Context, t 
 	receipt, err := h.blockchainService.WaitForConfirmation(ctx, txHash, 90*time.Second)
 	if err != nil {
 		log.Printf("[Swarm-Worker] ⚠️ Wait for confirmation timed out for task %s, tx: %s", payload.TaskID, txHash)
+		h.updateBlockchainStatus(ctx, payload.TaskID, txHash, "FAILED")
 		return fmt.Errorf("wait for confirmation timed out: %w", err)
 	}
 
@@ -110,5 +114,39 @@ func (h *SwarmTaskHandler) updateBlockchainStatus(ctx context.Context, taskID, t
 
 	if err := h.swarmRepo.Update(ctx, task); err != nil {
 		log.Printf("[Swarm-Worker] Failed to update task status in PostgreSQL: %v", err)
+	}
+
+	// Publish blockchain status update to Redis PubSub
+	h.publishBlockchainUpdate(ctx, taskID, txHash, status)
+}
+
+func (h *SwarmTaskHandler) publishBlockchainUpdate(ctx context.Context, taskID, txHash, status string) {
+	task, err := h.swarmRepo.GetByID(ctx, taskID)
+	if err != nil {
+		return
+	}
+
+	if h.redis == nil {
+		return
+	}
+
+	if redisCache, ok := h.redis.(*cache.RedisCache); ok {
+		var results interface{}
+		if len(task.Results) > 0 {
+			_ = json.Unmarshal(task.Results, &results)
+		}
+		ssePayload := map[string]interface{}{
+			"task_id":    task.ID,
+			"status":     task.Status,
+			"results":    results,
+			"blockchain": map[string]interface{}{
+				"tx_hash": txHash,
+				"network": task.BlockchainNet,
+				"status":  status,
+			},
+			"timestamp": time.Now().UnixNano() / int64(time.Millisecond),
+		}
+		sseBytes, _ := json.Marshal(ssePayload)
+		redisCache.GetClient().Publish(ctx, "swarm:events", sseBytes)
 	}
 }

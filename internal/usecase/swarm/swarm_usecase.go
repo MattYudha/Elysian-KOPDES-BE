@@ -157,8 +157,8 @@ func (u *SwarmUsecase) HandleCallback(ctx context.Context, callback domain.Swarm
 			log.Printf("[Swarm] Failed to create blockchain commit task for task %s: %v", task.ID, err)
 		} else {
 			if _, err := u.mqClient.EnqueueTask(asynqTask); err != nil {
-				log.Printf("[Swarm] Failed to enqueue blockchain commit task for task %s: %v. Falling back to local state.", task.ID, err)
-				u.updateBlockchainStatus(ctx, task.ID, "", "PENDING_COMMIT")
+				log.Printf("[Swarm] Failed to enqueue blockchain commit task for task %s: %v. Running direct blockchain commit fallback.", task.ID, err)
+				u.CommitToBlockchainDirect(task.ID, task.RationaleHash, task.ConsensusHash)
 			} else {
 				log.Printf("[Swarm] Successfully enqueued blockchain commit task for task %s", task.ID)
 			}
@@ -166,6 +166,75 @@ func (u *SwarmUsecase) HandleCallback(ctx context.Context, callback domain.Swarm
 	}
 
 	return nil
+}
+
+// CommitToBlockchainDirect commits the task consensus hashes to blockchain directly in a background goroutine
+func (u *SwarmUsecase) CommitToBlockchainDirect(taskID, rationaleHash, consensusHash string) {
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		defer cancel()
+
+		log.Printf("[Swarm-Direct] ▶ Direct commit to Sepolia for Swarm Task %s", taskID)
+		u.updateBlockchainStatus(ctx, taskID, "", "PENDING_COMMIT")
+
+		txHash, err := u.blockchainService.InsertLog(ctx, taskID, rationaleHash, consensusHash)
+		if err != nil {
+			log.Printf("[Swarm-Direct] ❌ insertLog failed for task %s: %v", taskID, err)
+			u.updateBlockchainStatus(ctx, taskID, "", "FAILED")
+			u.publishBlockchainUpdate(ctx, taskID, "", "FAILED")
+			return
+		}
+
+		log.Printf("[Swarm-Direct] 📨 insertLog submitted tx %s. Waiting for confirmation...", txHash)
+		u.updateBlockchainStatus(ctx, taskID, txHash, "PENDING_CONFIRMATION")
+		u.publishBlockchainUpdate(ctx, taskID, txHash, "PENDING_CONFIRMATION")
+
+		receipt, err := u.blockchainService.WaitForConfirmation(ctx, txHash, 120*time.Second)
+		if err != nil {
+			log.Printf("[Swarm-Direct] ⚠️ Wait for confirmation timed out for task %s, tx: %s", taskID, txHash)
+			u.updateBlockchainStatus(ctx, taskID, txHash, "FAILED")
+			u.publishBlockchainUpdate(ctx, taskID, txHash, "FAILED")
+			return
+		}
+
+		if receipt.Status == 1 {
+			log.Printf("[Swarm-Direct] ✅ Tx confirmed for task %s in block %d", taskID, receipt.BlockNumber)
+			u.updateBlockchainStatus(ctx, taskID, txHash, "VERIFIED")
+			u.publishBlockchainUpdate(ctx, taskID, txHash, "VERIFIED")
+		} else {
+			log.Printf("[Swarm-Direct] ❌ Tx execution failed on-chain for task %s", taskID)
+			u.updateBlockchainStatus(ctx, taskID, txHash, "FAILED")
+			u.publishBlockchainUpdate(ctx, taskID, txHash, "FAILED")
+		}
+	}()
+}
+
+// publishBlockchainUpdate broadcasts the blockchain status update to Redis PubSub for live SSE delivery
+func (u *SwarmUsecase) publishBlockchainUpdate(ctx context.Context, taskID, txHash, status string) {
+	task, err := u.swarmRepo.GetByID(ctx, taskID)
+	if err != nil {
+		return
+	}
+
+	if redisCache, ok := u.redis.(*cache.RedisCache); ok {
+		var results interface{}
+		if len(task.Results) > 0 {
+			_ = json.Unmarshal(task.Results, &results)
+		}
+		ssePayload := map[string]interface{}{
+			"task_id":    task.ID,
+			"status":     task.Status,
+			"results":    results,
+			"blockchain": map[string]interface{}{
+				"tx_hash": txHash,
+				"network": task.BlockchainNet,
+				"status":  status,
+			},
+			"timestamp": time.Now().UnixNano() / int64(time.Millisecond),
+		}
+		sseBytes, _ := json.Marshal(ssePayload)
+		redisCache.GetClient().Publish(ctx, "swarm:events", sseBytes)
+	}
 }
 
 func (u *SwarmUsecase) updateBlockchainStatus(ctx context.Context, taskID, txHash, status string) {
@@ -190,7 +259,16 @@ func (u *SwarmUsecase) GetSwarmTask(ctx context.Context, id string) (*domain.Swa
 	return u.swarmRepo.GetByID(ctx, id)
 }
 
-func (u *SwarmUsecase) ListSwarmTasks(ctx context.Context, tenantID string, limit, offset int) ([]*domain.SwarmTask, int64, error) {
-	return u.swarmRepo.ListByTenant(ctx, tenantID, limit, offset)
+func (u *SwarmUsecase) ListSwarmTasks(ctx context.Context, tenantID string, documentID string, limit, offset int) ([]*domain.SwarmTask, int64, error) {
+	var finalDocID string = documentID
+	if documentID != "" {
+		if _, err := uuid.Parse(documentID); err != nil {
+			// Document ID is not a valid UUID (e.g. "draft-1")
+			// Generate deterministic draft UUID based on the tenant ID and the original identifier
+			draftUUID := uuid.NewSHA1(uuid.NameSpaceDNS, []byte("draft-"+tenantID+"-"+documentID))
+			finalDocID = draftUUID.String()
+		}
+	}
+	return u.swarmRepo.ListByTenant(ctx, tenantID, finalDocID, limit, offset)
 }
 

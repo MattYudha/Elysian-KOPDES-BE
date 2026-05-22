@@ -139,3 +139,45 @@ func (r *UserRepository) UpdatePreferences(ctx context.Context, prefs *domain.Us
 	}
 	return nil
 }
+
+// GetProfile retrieves the extended user profile (bio, links).
+// If no profile exists yet, it returns a default empty profile (does NOT persist it).
+func (r *UserRepository) GetProfile(ctx context.Context, userID string) (*domain.UserProfile, error) {
+	uid, err := uuid.Parse(userID)
+	if err != nil {
+		return nil, fmt.Errorf("invalid user ID: %w", err)
+	}
+
+	var profile domain.UserProfile
+	err = r.db.WithContext(ctx).Where("user_id = ?", uid).First(&profile).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		// Return a default empty profile — not persisted until first save
+		return &domain.UserProfile{
+			UserID:    uid,
+			Bio:       "",
+			LinksJSON: []byte("[]"),
+		}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to get user profile: %w", err)
+	}
+	return &profile, nil
+}
+
+// UpdateProfile upserts the user's extended profile (bio, links).
+func (r *UserRepository) UpdateProfile(ctx context.Context, profile *domain.UserProfile) error {
+	result := r.db.WithContext(ctx).
+		Where("user_id = ?", profile.UserID).
+		Assign(domain.UserProfile{Bio: profile.Bio, LinksJSON: profile.LinksJSON}).
+		FirstOrCreate(profile)
+	if result.Error != nil {
+		return fmt.Errorf("failed to upsert user profile: %w", result.Error)
+	}
+	// If row already existed (FirstOrCreate found it), update it explicitly
+	if result.RowsAffected == 0 {
+		if err := r.db.WithContext(ctx).Save(profile).Error; err != nil {
+			return fmt.Errorf("failed to save user profile: %w", err)
+		}
+	}
+	return nil
+}
