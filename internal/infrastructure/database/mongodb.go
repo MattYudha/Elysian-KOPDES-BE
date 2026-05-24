@@ -85,6 +85,14 @@ func (m *MongoClient) collection() *mongo.Collection {
 	return m.client.Database(m.dbName).Collection("staging_documents")
 }
 
+func (m *MongoClient) GetClient() *mongo.Client {
+	return m.client
+}
+
+func (m *MongoClient) GetDBName() string {
+	return m.dbName
+}
+
 // IsMock returns true if running in in-memory fallback mode
 func (m *MongoClient) IsMock() bool {
 	return m.isMock

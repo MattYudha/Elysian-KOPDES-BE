@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Elysian-Rebirth/backend-go/internal/domain"
+	"github.com/Elysian-Rebirth/backend-go/internal/domain/repository"
 	"github.com/Elysian-Rebirth/backend-go/internal/infrastructure/blockchain"
 	"github.com/Elysian-Rebirth/backend-go/internal/infrastructure/cache"
 	"github.com/Elysian-Rebirth/backend-go/internal/infrastructure/mq"
@@ -18,14 +19,22 @@ import (
 
 type SwarmUsecase struct {
 	swarmRepo         *postgres.SwarmRepository
+	overrideRepo      repository.OverrideRepository
 	redis             cache.Cache
 	blockchainService *blockchain.AuditTrailService
 	mqClient          mq.TaskQueue
 }
 
-func NewSwarmUsecase(swarmRepo *postgres.SwarmRepository, redis cache.Cache, bcService *blockchain.AuditTrailService, mqClient mq.TaskQueue) *SwarmUsecase {
+func NewSwarmUsecase(
+	swarmRepo *postgres.SwarmRepository,
+	overrideRepo repository.OverrideRepository,
+	redis cache.Cache,
+	bcService *blockchain.AuditTrailService,
+	mqClient mq.TaskQueue,
+) *SwarmUsecase {
 	return &SwarmUsecase{
 		swarmRepo:         swarmRepo,
+		overrideRepo:      overrideRepo,
 		redis:             redis,
 		blockchainService: bcService,
 		mqClient:          mqClient,
@@ -85,6 +94,26 @@ func (u *SwarmUsecase) TriggerSwarm(ctx context.Context, documentID string, item
 		return nil, fmt.Errorf("failed to create swarm task: %w", err)
 	}
 
+	// 2. Fetch overrides and inject them if present
+	for _, item := range items {
+		var itemName string
+		if nameVal, ok := item["item_name"].(string); ok {
+			itemName = nameVal
+		} else if nameVal, ok := item["name"].(string); ok {
+			itemName = nameVal
+		}
+		if itemName != "" && u.overrideRepo != nil {
+			override, err := u.overrideRepo.GetByItemName(ctx, tenantIDStr, itemName)
+			if err == nil && override != nil {
+				item["override"] = map[string]interface{}{
+					"original_verdict": override.OriginalVerdict,
+					"new_verdict":      override.NewVerdict,
+					"justification":    override.Justification,
+				}
+			}
+		}
+	}
+
 	// 2. Prepare Payload
 	payload := domain.SwarmPayload{
 		TaskID:       task.ID,
@@ -110,6 +139,13 @@ func (u *SwarmUsecase) TriggerSwarm(ctx context.Context, documentID string, item
 	}
 
 	return task, nil
+}
+
+func (u *SwarmUsecase) SaveOverride(ctx context.Context, override *domain.AuditorOverride) error {
+	if u.overrideRepo == nil {
+		return fmt.Errorf("override repository is not initialized")
+	}
+	return u.overrideRepo.Save(ctx, override)
 }
 
 func (u *SwarmUsecase) HandleCallback(ctx context.Context, callback domain.SwarmCallback) error {

@@ -71,3 +71,20 @@ func (h *DashboardHandler) GetPriorityQueue(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, gin.H{"status": "success", "data": items})
 }
+
+func (h *DashboardHandler) GetRegionDetails(c *gin.Context) {
+	tenantID := middleware.MustGetTenantIDFromContext(c)
+	region := c.Query("region")
+	if region == "" {
+		c.JSON(http.StatusBadRequest, ErrorResponse{Error: "region query parameter is required"})
+		return
+	}
+
+	details, err := h.useCase.GetRegionDetails(c.Request.Context(), tenantID, region)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, ErrorResponse{Error: err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{"status": "success", "data": details})
+}

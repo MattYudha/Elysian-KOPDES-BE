@@ -24,6 +24,7 @@ const AuditTrailABI = `[
 	{"anonymous":false,"inputs":[{"indexed":true,"internalType":"uint256","name":"index","type":"uint256"},{"indexed":false,"internalType":"string","name":"taskId","type":"string"},{"indexed":false,"internalType":"bytes32","name":"rationaleHash","type":"bytes32"},{"indexed":false,"internalType":"bytes32","name":"consensusHash","type":"bytes32"}],"name":"LogInserted","type":"event"},
 	{"inputs":[{"internalType":"address","name":"","type":"address"}],"name":"authorizedSubmitters","outputs":[{"internalType":"bool","name":"","type":"bool"}],"stateMutability":"view","type":"function"},
 	{"inputs":[{"internalType":"string","name":"taskId","type":"string"},{"internalType":"bytes32","name":"rationaleHash","type":"bytes32"},{"internalType":"bytes32","name":"consensusHash","type":"bytes32"}],"name":"insertLog","outputs":[{"internalType":"uint256","name":"","type":"uint256"}],"stateMutability":"nonpayable","type":"function"},
+	{"inputs":[{"internalType":"string[]","name":"_taskIds","type":"string[]"},{"internalType":"bytes32[]","name":"_rationaleHashes","type":"bytes32[]"},{"internalType":"bytes32[]","name":"_consensusHashes","type":"bytes32[]"}],"name":"insertLogBatch","outputs":[],"stateMutability":"nonpayable","type":"function"},
 	{"inputs":[{"internalType":"string","name":"oldTaskId","type":"string"},{"internalType":"bytes32","name":"rationaleHash","type":"bytes32"},{"internalType":"bytes32","name":"consensusHash","type":"bytes32"}],"name":"correctLog","outputs":[{"internalType":"uint256","name":"","type":"uint256"}],"stateMutability":"nonpayable","type":"function"},
 	{"inputs":[{"internalType":"string","name":"taskId","type":"string"}],"name":"getActiveLog","outputs":[{"components":[{"internalType":"bytes32","name":"rationaleHash","type":"bytes32"},{"internalType":"bytes32","name":"consensusHash","type":"bytes32"},{"internalType":"address","name":"submitter","type":"address"},{"internalType":"uint256","name":"timestamp","type":"uint256"},{"internalType":"uint256","name":"blockNumber","type":"uint256"},{"internalType":"uint8","name":"status","type":"uint8"},{"internalType":"uint256","name":"supersededBy","type":"uint256"}],"internalType":"struct AuditTrail.LogEntry","name":"","type":"tuple"}],"stateMutability":"view","type":"function"},
 	{"inputs":[{"internalType":"string","name":"taskId","type":"string"}],"name":"getTaskHistory","outputs":[{"internalType":"uint256[]","name":"","type":"uint256[]"}],"stateMutability":"view","type":"function"},
@@ -78,6 +79,39 @@ func (s *AuditTrailService) InsertLog(ctx context.Context, taskID, rationaleHash
 	data, err := s.abi.Pack("insertLog", taskID, common.HexToHash(rationaleHash), common.HexToHash(consensusHash))
 	if err != nil {
 		return "", fmt.Errorf("failed to pack insertLog: %w", err)
+	}
+
+	txHash, err := s.sendTransaction(ctx, data)
+	if err != nil {
+		return "", fmt.Errorf("failed to send transaction: %w", err)
+	}
+
+	return txHash, nil
+}
+
+// InsertLogBatch submits multiple audit logs in a single transaction
+func (s *AuditTrailService) InsertLogBatch(ctx context.Context, taskIDs []string, rationaleHashes []string, consensusHashes []string) (string, error) {
+	if s.privateKey == nil {
+		return "", fmt.Errorf("private key not configured")
+	}
+
+	if len(taskIDs) == 0 {
+		return "", fmt.Errorf("empty batch")
+	}
+
+	var ratHashes [][32]byte
+	for _, h := range rationaleHashes {
+		ratHashes = append(ratHashes, common.HexToHash(h))
+	}
+
+	var conHashes [][32]byte
+	for _, h := range consensusHashes {
+		conHashes = append(conHashes, common.HexToHash(h))
+	}
+
+	data, err := s.abi.Pack("insertLogBatch", taskIDs, ratHashes, conHashes)
+	if err != nil {
+		return "", fmt.Errorf("failed to pack insertLogBatch: %w", err)
 	}
 
 	txHash, err := s.sendTransaction(ctx, data)

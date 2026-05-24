@@ -3,10 +3,14 @@ package dashboard
 import (
 	"context"
 	"fmt"
+	"os"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/Elysian-Rebirth/backend-go/internal/domain"
 	"github.com/google/uuid"
+	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
 
@@ -36,10 +40,14 @@ type DashboardUseCase interface {
 	GetActivityFeed(ctx context.Context, tenantID string, limit int) ([]map[string]interface{}, error)
 	GetAuditLogs(ctx context.Context, tenantID string, limit int) ([]AuditLogResponse, error)
 	GetPriorityQueue(ctx context.Context, tenantID string) ([]PriorityQueueItem, error)
+	GetRegionDetails(ctx context.Context, tenantID string, region string) ([]map[string]interface{}, error)
 }
 
 type dashboardUseCase struct {
-	db *gorm.DB
+	db          *gorm.DB
+	nemesisDB   *gorm.DB
+	nemesisOnce sync.Once
+	nemesisErr  error
 }
 
 func NewDashboardUseCase(db *gorm.DB) DashboardUseCase {
@@ -168,9 +176,61 @@ func (uc *dashboardUseCase) GetStats(ctx context.Context, tenantID string) (map[
 		healthScorePtr = &rounded
 	}
 
+	// ── Budget savings (last 30 days) ──────────────────────────────────────────
+	var savings struct {
+		Total float64 `gorm:"column:total_savings"`
+	}
+	_ = uc.db.WithContext(ctx).Raw(`
+		SELECT COALESCE(SUM(
+			GREATEST(
+				COALESCE(CAST(item->>'requested_price' AS NUMERIC), 0) - COALESCE(CAST(item->>'max_price' AS NUMERIC), 0),
+				0
+			) * COALESCE(CAST(item->>'qty' AS NUMERIC), 1)
+		), 0) as total_savings
+		FROM swarm_tasks
+		INNER JOIN documents ON swarm_tasks.document_id = documents.id
+		CROSS JOIN LATERAL jsonb_array_elements(swarm_tasks.results) as item
+		WHERE swarm_tasks.status = 'COMPLETED' 
+		  AND swarm_tasks.results IS NOT NULL
+		  AND documents.tenant_id = ?
+	`, tid).Scan(&savings)
+
+	// ── Regional markup heatmap ───────────────────────────────────────────────
+	type HeatmapPoint struct {
+		Region       string  `json:"region"`
+		FlaggedCount int64   `json:"flagged_count"`
+		TotalMarkup  float64 `json:"total_markup"`
+	}
+	var heatmap []HeatmapPoint
+	_ = uc.db.WithContext(ctx).Raw(`
+		SELECT 
+			COALESCE(NULLIF(item->>'region', ''), 'Unknown') as region,
+			COUNT(CASE WHEN item->>'status' = 'FLAGGED' THEN 1 END) as flagged_count,
+			COALESCE(SUM(
+				GREATEST(
+					COALESCE(CAST(item->>'requested_price' AS NUMERIC), 0) - COALESCE(CAST(item->>'max_price' AS NUMERIC), 0),
+					0
+				) * COALESCE(CAST(item->>'qty' AS NUMERIC), 1)
+			), 0) as total_markup
+		FROM swarm_tasks
+		INNER JOIN documents ON swarm_tasks.document_id = documents.id
+		CROSS JOIN LATERAL jsonb_array_elements(swarm_tasks.results) as item
+		WHERE swarm_tasks.status = 'COMPLETED' 
+		  AND swarm_tasks.results IS NOT NULL
+		  AND documents.tenant_id = ?
+		GROUP BY item->>'region'
+		ORDER BY total_markup DESC
+	`, tid).Scan(&heatmap)
+
+	if heatmap == nil {
+		heatmap = []HeatmapPoint{}
+	}
+
 	result := map[string]interface{}{
 		"total_documents":   docCount,
 		"active_workflows":  wfCount,
+		"total_savings":     savings.Total,
+		"regional_heatmap":   heatmap,
 		"tokens_used":       tokenCount.Total,
 		"average_latency":   pipe.AvgMs,
 		"budget_limit":      budgetLimit,
@@ -235,16 +295,44 @@ func (uc *dashboardUseCase) GetChartData(ctx context.Context, tenantID string) (
 		ORDER BY date ASC
 	`, tid).Scan(&latencyPoints)
 
+	type SavingsPoint struct {
+		Date    string  `json:"date"`
+		Savings float64 `json:"savings"`
+	}
+	savingsPoints := []SavingsPoint{}
+	_ = uc.db.WithContext(ctx).Raw(`
+		SELECT TO_CHAR(swarm_tasks.created_at, 'YYYY-MM-DD') as date, 
+		       COALESCE(SUM(
+			       GREATEST(
+				       COALESCE(CAST(item->>'requested_price' AS NUMERIC), 0) - COALESCE(CAST(item->>'max_price' AS NUMERIC), 0),
+				       0
+			       ) * COALESCE(CAST(item->>'qty' AS NUMERIC), 1)
+		       ), 0) as savings
+		FROM swarm_tasks
+		INNER JOIN documents ON swarm_tasks.document_id = documents.id
+		CROSS JOIN LATERAL jsonb_array_elements(swarm_tasks.results) as item
+		WHERE swarm_tasks.status = 'COMPLETED' 
+		  AND swarm_tasks.results IS NOT NULL
+		  AND documents.tenant_id = ?
+		  AND swarm_tasks.created_at >= NOW() - INTERVAL '7 days'
+		GROUP BY TO_CHAR(swarm_tasks.created_at, 'YYYY-MM-DD')
+		ORDER BY date ASC
+	`, tid).Scan(&savingsPoints)
+
 	if usagePoints == nil {
 		usagePoints = []CostPoint{}
 	}
 	if latencyPoints == nil {
 		latencyPoints = []LatencyPoint{}
 	}
+	if savingsPoints == nil {
+		savingsPoints = []SavingsPoint{}
+	}
 
 	return map[string]interface{}{
-		"usage_costs": usagePoints,
-		"latency":     latencyPoints,
+		"usage_costs":    usagePoints,
+		"latency":        latencyPoints,
+		"budget_savings": savingsPoints,
 	}, nil
 }
 
@@ -398,3 +486,142 @@ func (uc *dashboardUseCase) GetPriorityQueue(ctx context.Context, tenantID strin
 
 	return items, nil
 }
+
+func (uc *dashboardUseCase) getNemesisDB() (*gorm.DB, error) {
+	uc.nemesisOnce.Do(func() {
+		host := os.Getenv("NEMESIS_DB_HOST")
+		if host == "" {
+			host = "localhost"
+		}
+		port := os.Getenv("NEMESIS_DB_PORT")
+		if port == "" {
+			port = "5432"
+		}
+		user := os.Getenv("NEMESIS_DB_USER")
+		if user == "" {
+			user = "postgres"
+		}
+		password := os.Getenv("NEMESIS_DB_PASSWORD")
+		if password == "" {
+			password = "postgres"
+		}
+		name := os.Getenv("NEMESIS_DB_NAME")
+		if name == "" {
+			name = "nemesis_db"
+		}
+		sslmode := os.Getenv("NEMESIS_DB_SSLMODE")
+		if sslmode == "" {
+			sslmode = "disable"
+		}
+
+		dsn := fmt.Sprintf("host=%s port=%s user=%s password=%s dbname=%s sslmode=%s", host, port, user, password, name, sslmode)
+		db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{
+			SkipDefaultTransaction: true,
+		})
+		if err != nil {
+			uc.nemesisErr = err
+			return
+		}
+		uc.nemesisDB = db
+	})
+	return uc.nemesisDB, uc.nemesisErr
+}
+
+func (uc *dashboardUseCase) GetRegionDetails(ctx context.Context, tenantID string, region string) ([]map[string]interface{}, error) {
+	tid, err := uuid.Parse(tenantID)
+	if err != nil {
+		return nil, err
+	}
+
+	type DBItem struct {
+		TaskID         string  `gorm:"column:task_id"`
+		DocumentTitle  string  `gorm:"column:document_title"`
+		ItemName       string  `gorm:"column:item_name"`
+		RequestedPrice float64 `gorm:"column:requested_price"`
+		MaxPrice       float64 `gorm:"column:max_price"`
+		Qty            float64 `gorm:"column:qty"`
+		Region         string  `gorm:"column:region"`
+	}
+
+	var dbItems []DBItem
+	err = uc.db.WithContext(ctx).Raw(`
+		SELECT 
+			swarm_tasks.id::text as task_id,
+			documents.title as document_title,
+			item->>'item_name' as item_name,
+			COALESCE(CAST(item->>'requested_price' AS NUMERIC), 0) as requested_price,
+			COALESCE(CAST(item->>'max_price' AS NUMERIC), 0) as max_price,
+			COALESCE(CAST(item->>'qty' AS NUMERIC), 1) as qty,
+			COALESCE(item->>'region', 'Unknown') as region
+		FROM swarm_tasks
+		INNER JOIN documents ON swarm_tasks.document_id = documents.id
+		CROSS JOIN LATERAL jsonb_array_elements(swarm_tasks.results) as item
+		WHERE swarm_tasks.status = 'COMPLETED' 
+		  AND swarm_tasks.results IS NOT NULL
+		  AND documents.tenant_id = ?
+		  AND COALESCE(item->>'region', 'Unknown') = ?
+		  AND item->>'status' = 'FLAGGED'
+	`, tid, region).Scan(&dbItems).Error
+
+	if err != nil {
+		return nil, err
+	}
+
+	nemesisDB, err := uc.getNemesisDB()
+	if err != nil {
+		fmt.Printf("Warning: Failed to connect to Nemesis DB in GetRegionDetails: %v\n", err)
+	}
+
+	type DBStandardPrice struct {
+		ItemName     string  `gorm:"column:item_name"`
+		ItemCategory string  `gorm:"column:item_category"`
+		MaxPrice     float64 `gorm:"column:max_price"`
+		MinSpecs     string  `gorm:"column:min_specs"`
+	}
+
+	details := make([]map[string]interface{}, 0, len(dbItems))
+	for _, item := range dbItems {
+		nemesisMaxPrice := item.MaxPrice
+		nemesisCategory := "General"
+		nemesisSpecs := "N/A"
+
+		if nemesisDB != nil {
+			var dbItem DBStandardPrice
+			err := nemesisDB.Table("standard_price").Where("item_name ILIKE ?", item.ItemName).First(&dbItem).Error
+			if err != nil {
+				words := strings.Fields(item.ItemName)
+				if len(words) > 0 {
+					_ = nemesisDB.Table("standard_price").Where("item_name ILIKE ?", "%"+words[0]+"%").First(&dbItem).Error
+				}
+			}
+
+			if dbItem.ItemName != "" {
+				nemesisMaxPrice = dbItem.MaxPrice
+				nemesisCategory = dbItem.ItemCategory
+				nemesisSpecs = dbItem.MinSpecs
+			}
+		}
+
+		wastePotential := (item.RequestedPrice - nemesisMaxPrice) * item.Qty
+		if wastePotential < 0 {
+			wastePotential = 0
+		}
+
+		details = append(details, map[string]interface{}{
+			"task_id":            item.TaskID,
+			"document_title":     item.DocumentTitle,
+			"item_name":          item.ItemName,
+			"requested_price":    item.RequestedPrice,
+			"max_price":          item.MaxPrice,
+			"qty":                item.Qty,
+			"region":             item.Region,
+			"nemesis_max_price":  nemesisMaxPrice,
+			"nemesis_category":   nemesisCategory,
+			"nemesis_specs":      nemesisSpecs,
+			"waste_potential":    wastePotential,
+		})
+	}
+
+	return details, nil
+}
+

@@ -11,6 +11,7 @@ import (
 	"github.com/Elysian-Rebirth/backend-go/internal/infrastructure/cache"
 	"github.com/Elysian-Rebirth/backend-go/internal/repository/postgres"
 	"github.com/hibiken/asynq"
+	"github.com/redis/go-redis/v9"
 )
 
 const (
@@ -47,11 +48,15 @@ type SwarmTaskHandler struct {
 }
 
 func NewSwarmTaskHandler(swarmRepo *postgres.SwarmRepository, bcService *blockchain.AuditTrailService, redis cache.Cache) *SwarmTaskHandler {
-	return &SwarmTaskHandler{
+	handler := &SwarmTaskHandler{
 		swarmRepo:         swarmRepo,
 		blockchainService: bcService,
 		redis:             redis,
 	}
+	if bcService != nil && redis != nil {
+		go handler.startBatchCommitter()
+	}
+	return handler
 }
 
 func (h *SwarmTaskHandler) HandleCommitSwarmToBlockchain(ctx context.Context, t *asynq.Task) error {
@@ -60,43 +65,113 @@ func (h *SwarmTaskHandler) HandleCommitSwarmToBlockchain(ctx context.Context, t 
 		return fmt.Errorf("json.Unmarshal failed: %v: %w", err, asynq.SkipRetry)
 	}
 
-	if h.blockchainService == nil {
-		log.Printf("[Swarm-Worker] Blockchain service not initialized. Skipping commit for task %s", payload.TaskID)
-		return nil
+	redisCache, ok := h.redis.(*cache.RedisCache)
+	if !ok {
+		return fmt.Errorf("redis cache not initialized")
 	}
 
-	log.Printf("[Swarm-Worker] ▶ Committing hashes to Sepolia for Swarm Task %s (Rationale: %s, Consensus: %s)",
-		payload.TaskID, payload.RationaleHash, payload.ConsensusHash)
-
-	// Emit block transaction
-	txHash, err := h.blockchainService.InsertLog(ctx, payload.TaskID, payload.RationaleHash, payload.ConsensusHash)
+	payloadBytes, _ := json.Marshal(payload)
+	err := redisCache.GetClient().RPush(ctx, "blockchain:pending_commits", payloadBytes).Err()
 	if err != nil {
-		log.Printf("[Swarm-Worker] ❌ insertLog failed for task %s: %v", payload.TaskID, err)
-		h.updateBlockchainStatus(ctx, payload.TaskID, "", "FAILED")
-		return fmt.Errorf("insertLog failed: %w", err)
+		return fmt.Errorf("failed to queue for batch commit: %w", err)
 	}
 
-	log.Printf("[Swarm-Worker] 📨 insertLog submitted tx %s for task %s. Waiting for confirmation...", txHash, payload.TaskID)
-	h.updateBlockchainStatus(ctx, payload.TaskID, txHash, "PENDING_CONFIRMATION")
-
-	// Wait for blockchain confirmation
-	receipt, err := h.blockchainService.WaitForConfirmation(ctx, txHash, 90*time.Second)
-	if err != nil {
-		log.Printf("[Swarm-Worker] ⚠️ Wait for confirmation timed out for task %s, tx: %s", payload.TaskID, txHash)
-		h.updateBlockchainStatus(ctx, payload.TaskID, txHash, "FAILED")
-		return fmt.Errorf("wait for confirmation timed out: %w", err)
-	}
-
-	if receipt.Status == 1 {
-		log.Printf("[Swarm-Worker] ✅ Tx confirmed for task %s in block %d", payload.TaskID, receipt.BlockNumber)
-		h.updateBlockchainStatus(ctx, payload.TaskID, txHash, "VERIFIED")
-	} else {
-		log.Printf("[Swarm-Worker] ❌ Tx execution failed on-chain for task %s", payload.TaskID)
-		h.updateBlockchainStatus(ctx, payload.TaskID, txHash, "FAILED")
-		return fmt.Errorf("transaction execution failed on chain")
-	}
-
+	log.Printf("[Swarm-Worker] Queued task %s for batch blockchain commit", payload.TaskID)
 	return nil
+}
+
+func (h *SwarmTaskHandler) startBatchCommitter() {
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+
+	ctx := context.Background()
+	redisCache, ok := h.redis.(*cache.RedisCache)
+	if !ok {
+		return
+	}
+	rClient := redisCache.GetClient()
+
+	for range ticker.C {
+		lenCmd := rClient.LLen(ctx, "blockchain:pending_commits")
+		pendingLen, err := lenCmd.Result()
+		if err != nil || pendingLen == 0 {
+			continue
+		}
+
+		var batchPayloads []CommitBlockchainPayload
+		var poppedJSONs []string
+		for i := int64(0); i < pendingLen && i < 10; i++ {
+			val, err := rClient.LPop(ctx, "blockchain:pending_commits").Result()
+			if err != nil {
+				if err == redis.Nil {
+					break
+				}
+				log.Printf("[Swarm-Batch-Committer] LPop error: %v", err)
+				break
+			}
+			var p CommitBlockchainPayload
+			if err := json.Unmarshal([]byte(val), &p); err == nil {
+				batchPayloads = append(batchPayloads, p)
+				poppedJSONs = append(poppedJSONs, val)
+			}
+		}
+
+		if len(batchPayloads) == 0 {
+			continue
+		}
+
+		log.Printf("[Swarm-Batch-Committer] Found %d pending commits. Processing batch...", len(batchPayloads))
+
+		var taskIDs []string
+		var ratHashes []string
+		var conHashes []string
+		for _, p := range batchPayloads {
+			taskIDs = append(taskIDs, p.TaskID)
+			ratHashes = append(ratHashes, p.RationaleHash)
+			conHashes = append(conHashes, p.ConsensusHash)
+		}
+
+		txHash, err := h.blockchainService.InsertLogBatch(ctx, taskIDs, ratHashes, conHashes)
+		if err != nil {
+			log.Printf("[Swarm-Batch-Committer] ❌ Batch commit failed: %v. Re-queueing individual tasks to avoid loss.", err)
+			for _, jsonVal := range poppedJSONs {
+				_ = rClient.RPush(ctx, "blockchain:pending_commits", jsonVal).Err()
+			}
+			continue
+		}
+
+		log.Printf("[Swarm-Batch-Committer] 📨 Submitted batch tx %s for %d tasks. Waiting for confirmation...", txHash, len(taskIDs))
+
+		for _, p := range batchPayloads {
+			h.updateBlockchainStatus(ctx, p.TaskID, txHash, "PENDING_CONFIRMATION")
+		}
+
+		go func(tx string, payloads []CommitBlockchainPayload) {
+			bgCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			defer cancel()
+
+			receipt, err := h.blockchainService.WaitForConfirmation(bgCtx, tx, 90*time.Second)
+			if err != nil {
+				log.Printf("[Swarm-Batch-Worker] ⚠️ Wait for confirmation timed out for tx: %s", tx)
+				for _, p := range payloads {
+					h.updateBlockchainStatus(bgCtx, p.TaskID, tx, "FAILED")
+				}
+				return
+			}
+
+			if receipt.Status == 1 {
+				log.Printf("[Swarm-Batch-Worker] ✅ Tx confirmed for batch tx: %s in block %d", tx, receipt.BlockNumber)
+				for _, p := range payloads {
+					h.updateBlockchainStatus(bgCtx, p.TaskID, tx, "VERIFIED")
+				}
+			} else {
+				log.Printf("[Swarm-Batch-Worker] ❌ Tx execution failed on-chain for batch tx: %s", tx)
+				for _, p := range payloads {
+					h.updateBlockchainStatus(bgCtx, p.TaskID, tx, "FAILED")
+				}
+			}
+		}(txHash, batchPayloads)
+	}
 }
 
 func (h *SwarmTaskHandler) updateBlockchainStatus(ctx context.Context, taskID, txHash, status string) {
@@ -116,7 +191,6 @@ func (h *SwarmTaskHandler) updateBlockchainStatus(ctx context.Context, taskID, t
 		log.Printf("[Swarm-Worker] Failed to update task status in PostgreSQL: %v", err)
 	}
 
-	// Publish blockchain status update to Redis PubSub
 	h.publishBlockchainUpdate(ctx, taskID, txHash, status)
 }
 

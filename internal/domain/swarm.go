@@ -48,3 +48,14 @@ type BlockchainInfo struct {
 	Network  string `json:"network"`
 	Status   string `json:"status"` // PENDING_COMMIT | VERIFIED | FAILED
 }
+
+type AuditorOverride struct {
+	ID              string    `bson:"_id" json:"id"`
+	TenantID        string    `bson:"tenant_id" json:"tenant_id"`
+	ItemName        string    `bson:"item_name" json:"item_name"`
+	OriginalVerdict string    `bson:"original_verdict" json:"original_verdict"`
+	NewVerdict      string    `bson:"new_verdict" json:"new_verdict"`
+	Justification   string    `bson:"justification" json:"justification"`
+	UserID          string    `bson:"user_id" json:"user_id"`
+	Timestamp       time.Time `bson:"timestamp" json:"timestamp"`
+}

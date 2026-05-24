@@ -28,6 +28,7 @@ import (
 	"github.com/Elysian-Rebirth/backend-go/internal/infrastructure/storage"
 	"github.com/Elysian-Rebirth/backend-go/internal/middleware"
 	postgresRepo "github.com/Elysian-Rebirth/backend-go/internal/repository/postgres"
+	mongodbRepo "github.com/Elysian-Rebirth/backend-go/internal/repository/mongodb"
 	"github.com/Elysian-Rebirth/backend-go/internal/usecase/auth"
 	"github.com/Elysian-Rebirth/backend-go/internal/usecase/dashboard"
 	documentUsecase "github.com/Elysian-Rebirth/backend-go/internal/usecase/document"
@@ -292,7 +293,8 @@ func main() {
 		}
 	}()
 
-	swarmUsecase := swarm.NewSwarmUsecase(swarmRepo, redisCache, bcService, asynqClient)
+	overrideRepo := mongodbRepo.NewOverrideRepository(mongoStaging)
+	swarmUsecase := swarm.NewSwarmUsecase(swarmRepo, overrideRepo, redisCache, bcService, asynqClient)
 	swarmHandler := handler.NewSwarmHandler(swarmUsecase, redisCache)
 	blockchainHandler := handler.NewBlockchainHandler(swarmRepo, bcService)
 
@@ -308,6 +310,8 @@ func main() {
 
 	tenantHandler := handler.NewTenantHandler(db)
 	dataTypeHandler := handler.NewDataTypeHandler(db)
+	nemesisHandler := handler.NewNemesisHandler()
+	guardrailHandler := handler.NewGuardrailHandler(redisCache)
 
 	routes.SetupRoutes(
 		router,
@@ -325,6 +329,8 @@ func main() {
 		tenantHandler,
 		dataTypeHandler,
 		blockchainHandler,
+		nemesisHandler,
+		guardrailHandler,
 		authMiddleware,
 	)
 

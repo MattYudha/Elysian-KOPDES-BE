@@ -25,6 +25,8 @@ func SetupRoutes(
 	tenantHandler *handler.TenantHandler,
 	dataTypeHandler *handler.DataTypeHandler,
 	blockchainHandler *handler.BlockchainHandler,
+	nemesisHandler *handler.NemesisHandler,
+	guardrailHandler *handler.GuardrailHandler,
 	authMiddleware gin.HandlerFunc,
 ) {
 	// Swagger
@@ -150,6 +152,7 @@ func SetupRoutes(
 					protectedSwarm.POST("/upload", swarmHandler.Trigger)
 					protectedSwarm.GET("/tasks", swarmHandler.List)
 					protectedSwarm.GET("/tasks/:id", swarmHandler.GetByID)
+					protectedSwarm.POST("/override", swarmHandler.SaveOverride)
 				}
 			}
 
@@ -161,6 +164,20 @@ func SetupRoutes(
 				blockchain.GET("/verify/:task_id", blockchainHandler.Verify)
 			}
 
+			// Nemesis Query (Strict Multi-Tenancy Enforced)
+			nemesis := v1.Group("/nemesis")
+			nemesis.Use(authMiddleware, middleware.TenantMiddleware())
+			{
+				nemesis.GET("/query", nemesisHandler.Query)
+			}
+
+			// Guardrails (Strict Multi-Tenancy Enforced)
+			guardrails := v1.Group("/guardrails")
+			guardrails.Use(authMiddleware, middleware.TenantMiddleware())
+			{
+				guardrails.POST("/precheck", guardrailHandler.Precheck)
+			}
+
 			// Dashboard (Strict Multi-Tenancy Enforced)
 			dashboard := v1.Group("/dashboard")
 			dashboard.Use(authMiddleware, middleware.TenantMiddleware())
@@ -169,6 +186,7 @@ func SetupRoutes(
 				dashboard.GET("/charts", dashboardHandler.GetChartData)
 				dashboard.GET("/audit-logs", dashboardHandler.GetAuditLogs)
 				dashboard.GET("/priority-queue", dashboardHandler.GetPriorityQueue)
+				dashboard.GET("/regions/details", dashboardHandler.GetRegionDetails)
 			}
 
 			// Activity Feed (Strict Multi-Tenancy Enforced)
