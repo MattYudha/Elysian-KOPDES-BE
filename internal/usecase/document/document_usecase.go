@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/Elysian-Rebirth/backend-go/internal/domain"
@@ -234,27 +235,73 @@ func (u *documentUsecase) GetRaw(ctx context.Context, tenantID, docID uuid.UUID)
 
 	// Retrieve staging document from MongoDB
 	stagingDoc, err := u.mongoClient.GetDocument(ctx, docID.String())
-	if err != nil {
-		return "", "", fmt.Errorf("failed to retrieve staging document from MongoDB: %w", err)
+	if err == nil {
+		// Retrieve original hash recorded in PostgreSQL
+		var metadata map[string]interface{}
+		if len(doc.AiAnalysisJSON) > 0 {
+			_ = json.Unmarshal([]byte(doc.AiAnalysisJSON), &metadata)
+		}
+		dbHash := ""
+		if metadata != nil {
+			if h, ok := metadata["hash"].(string); ok {
+				dbHash = h
+			}
+		}
+
+		// Fallback to computing on-the-fly if no hash is recorded yet
+		if dbHash == "" {
+			shaSum := sha256.Sum256([]byte(stagingDoc.RawText))
+			dbHash = hex.EncodeToString(shaSum[:])
+		}
+
+		return stagingDoc.RawText, dbHash, nil
 	}
 
-	// Retrieve original hash recorded in PostgreSQL
-	var metadata map[string]interface{}
-	if len(doc.AiAnalysisJSON) > 0 {
-		_ = json.Unmarshal([]byte(doc.AiAnalysisJSON), &metadata)
-	}
-	dbHash := ""
-	if metadata != nil {
-		if h, ok := metadata["hash"].(string); ok {
-			dbHash = h
+	// If MongoDB retrieval failed, log warning and try fallback recovery
+	fmt.Printf("[WARN] Staging document %s not found in MongoDB: %v. Attempting recovery...\n", docID, err)
+
+	// Fallback 1: Try reading from S3 if SourceURI is present and ends with .txt or similar
+	if doc.SourceURI != "" && u.s3 != nil {
+		tempPath, downloadErr := u.s3.DownloadToTemp(ctx, doc.SourceURI)
+		if downloadErr == nil {
+			defer os.Remove(tempPath)
+			fileBytes, readErr := os.ReadFile(tempPath)
+			if readErr == nil {
+				rawText := string(fileBytes)
+				// Re-save to MongoDB staging
+				recoveredStagingDoc := &database.StagingDocument{
+					ID:        docID.String(),
+					TenantID:  tenantID.String(),
+					FileName:  doc.Title,
+					RawText:   rawText,
+					Status:    database.StatusPendingQA,
+					CreatedAt: time.Now(),
+					UpdatedAt: time.Now(),
+				}
+				_ = u.mongoClient.SaveDocument(ctx, recoveredStagingDoc)
+
+				shaSum := sha256.Sum256([]byte(rawText))
+				dbHash := hex.EncodeToString(shaSum[:])
+				return rawText, dbHash, nil
+			}
 		}
 	}
 
-	// Fallback to computing on-the-fly if no hash is recorded yet
-	if dbHash == "" {
-		shaSum := sha256.Sum256([]byte(stagingDoc.RawText))
-		dbHash = hex.EncodeToString(shaSum[:])
+	// Fallback 2: If we couldn't recover from S3 (e.g. not a text file, or file not found, or mock S3 file missing),
+	// return empty text and a blank hash instead of throwing a 500 error, so the editor doesn't crash.
+	fmt.Printf("[WARN] Could not recover staging document %s from S3. Returning empty text.\n", docID)
+	
+	// Re-save a skeleton staging document to MongoDB so subsequent calls don't hit S3 again
+	skeletonStagingDoc := &database.StagingDocument{
+		ID:        docID.String(),
+		TenantID:  tenantID.String(),
+		FileName:  doc.Title,
+		RawText:   "",
+		Status:    database.StatusPendingQA,
+		CreatedAt: time.Now(),
+		UpdatedAt: time.Now(),
 	}
+	_ = u.mongoClient.SaveDocument(ctx, skeletonStagingDoc)
 
-	return stagingDoc.RawText, dbHash, nil
+	return "", "", nil
 }

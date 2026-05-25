@@ -242,7 +242,7 @@ func (h *DocumentHandler) UpdateText(c *gin.Context) {
 	}
 
 	var req struct {
-		ExtractedText string `json:"extracted_text" binding:"required"`
+		ExtractedText string `json:"extracted_text"`
 		Title         string `json:"title"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
