@@ -240,8 +240,8 @@ func (s *AuditTrailService) sendTransaction(ctx context.Context, data []byte) (s
 		Data: data,
 	})
 	if err != nil {
-		log.Printf("[Blockchain] Gas estimation failed: %v. Using fallback of 800,000.", err)
-		gasLimit = uint64(800000)
+		log.Printf("[Blockchain] Gas estimation failed: %v. Using fallback of 150,000.", err)
+		gasLimit = uint64(150000)
 	} else {
 		// Add 20% safety margin
 		gasLimit = gasLimit * 12 / 10
