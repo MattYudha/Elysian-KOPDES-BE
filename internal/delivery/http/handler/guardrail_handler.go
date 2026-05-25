@@ -143,8 +143,23 @@ func (h *GuardrailHandler) Precheck(c *gin.Context) {
 			err := db.Table("standard_price").Where("item_name ILIKE ?", item.ItemName).First(&dbItem).Error
 			if err != nil && errors.Is(err, gorm.ErrRecordNotFound) {
 				words := strings.Fields(item.ItemName)
-				if len(words) > 0 {
-					_ = db.Table("standard_price").Where("item_name ILIKE ?", "%"+words[0]+"%").First(&dbItem).Error
+				var cleanWords []string
+				for _, w := range words {
+					wLower := strings.ToLower(w)
+					isNum := true
+					for _, ch := range w {
+						if ch < '0' || ch > '9' {
+							isNum = false
+							break
+						}
+					}
+					isUnit := wLower == "unit" || wLower == "sak" || wLower == "pcs" || wLower == "buah" || wLower == "box" || wLower == "kg"
+					if !isNum && !isUnit {
+						cleanWords = append(cleanWords, w)
+					}
+				}
+				if len(cleanWords) > 0 {
+					_ = db.Table("standard_price").Where("item_name ILIKE ?", "%"+cleanWords[0]+"%").First(&dbItem).Error
 				}
 			}
 

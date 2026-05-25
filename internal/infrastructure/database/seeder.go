@@ -78,7 +78,7 @@ func SeedAdmin(db *gorm.DB) error {
 		tenantsToSeed := []string{"System", "Workspace A", "Workspace B"}
 		for _, name := range tenantsToSeed {
 			type TenantTemp struct {
-				ID uuid.UUID
+				ID uuid.UUID `gorm:"column:id"`
 			}
 			var existingTenant TenantTemp
 			if err := tx.Table("tenants").Select("id").Where("name = ?", name).Limit(1).Scan(&existingTenant).Error; err != nil {

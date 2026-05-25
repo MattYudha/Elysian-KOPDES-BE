@@ -17,6 +17,9 @@ type SwarmTask struct {
 	BlockchainTx   string         `json:"blockchain_tx" gorm:"type:varchar(128)"`
 	BlockchainNet  string         `json:"blockchain_network" gorm:"type:varchar(50)"`
 	BlockchainStat string         `json:"blockchain_status" gorm:"type:varchar(50);default:'PENDING_COMMIT'"`
+	NFTTokenID     string         `json:"nft_token_id" gorm:"type:varchar(255)"`
+	IPFSCID        string         `json:"ipfs_cid" gorm:"column:ipfs_cid;type:varchar(255)"`
+	NFTTxHash      string         `json:"nft_tx_hash" gorm:"type:varchar(255)"`
 	CreatedAt      time.Time      `json:"created_at" gorm:"autoCreateTime"`
 	UpdatedAt      time.Time      `json:"updated_at" gorm:"autoUpdateTime"`
 }
@@ -36,6 +39,13 @@ type SwarmCallback struct {
 	Hashes     SwarmHashes              `json:"hashes"`
 	Blockchain BlockchainInfo           `json:"blockchain"`
 	Results    []map[string]interface{} `json:"results"`
+	TokenUsage *SwarmTokenUsage         `json:"token_usage,omitempty"`
+}
+
+type SwarmTokenUsage struct {
+	PromptTokens     int    `json:"prompt_tokens"`
+	CompletionTokens int    `json:"completion_tokens"`
+	Model            string `json:"model"`
 }
 
 type SwarmHashes struct {

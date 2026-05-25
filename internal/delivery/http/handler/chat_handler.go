@@ -228,11 +228,13 @@ func (h *ChatHandler) SendMessage(c *gin.Context) {
 			Content: currentPrompt,
 		})
 
-		resp, err := minimaxClient.GenerateContent(c.Request.Context(), systemInstruction, mmMessages)
+		resp, usage, err := minimaxClient.GenerateContent(c.Request.Context(), systemInstruction, mmMessages)
 		if err != nil {
 			modelResponse = "Failed to generate AI response: " + err.Error()
 		} else {
 			modelResponse = resp
+			// Log token usage to database time-series ledger
+			_ = h.chatRepo.LogTokenUsage(c.Request.Context(), session.TenantID, "MiniMax-M2.5", usage.PromptTokens, usage.CompletionTokens)
 		}
 	} else {
 		modelResponse = "AI Service is not configured (missing MiniMax API Key)."

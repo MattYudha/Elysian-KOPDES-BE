@@ -38,6 +38,9 @@ func SetupRoutes(
 	// Prometheus Metrics Exporter
 	router.GET("/metrics", gin.WrapH(promhttp.Handler()))
 
+	// Root-level mock upload to bypass PWA service worker path matching (/api/...)
+	router.PUT("/mock-upload", documentHandler.MockUpload)
+
 	// API Root Group
 	api := router.Group("/api")
 	{
@@ -45,6 +48,7 @@ func SetupRoutes(
 		v1 := api.Group("/v1")
 		{
 			v1.GET("/ping", healthHandler.Ping)
+			v1.PUT("/documents/mock-upload", documentHandler.MockUpload)
 
 			auth := v1.Group("/auth")
 			{
@@ -138,6 +142,7 @@ func SetupRoutes(
 				docs.POST("/:id/approve", documentHandler.Approve)
 				docs.DELETE("/:id", documentHandler.Delete)
 				docs.PATCH("/:id/text", documentHandler.UpdateText)
+				docs.GET("/:id/raw", documentHandler.GetRaw)
 			}
 
 			// Swarm (Strict Multi-Tenancy Enforced for Trigger)

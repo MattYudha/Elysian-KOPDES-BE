@@ -23,6 +23,7 @@ type SwarmUsecase struct {
 	redis             cache.Cache
 	blockchainService *blockchain.AuditTrailService
 	mqClient          mq.TaskQueue
+	nftService        *blockchain.NFTService
 }
 
 func NewSwarmUsecase(
@@ -31,6 +32,7 @@ func NewSwarmUsecase(
 	redis cache.Cache,
 	bcService *blockchain.AuditTrailService,
 	mqClient mq.TaskQueue,
+	nftService *blockchain.NFTService,
 ) *SwarmUsecase {
 	return &SwarmUsecase{
 		swarmRepo:         swarmRepo,
@@ -38,6 +40,7 @@ func NewSwarmUsecase(
 		redis:             redis,
 		blockchainService: bcService,
 		mqClient:          mqClient,
+		nftService:        nftService,
 	}
 }
 
@@ -169,6 +172,35 @@ func (u *SwarmUsecase) HandleCallback(ctx context.Context, callback domain.Swarm
 		return fmt.Errorf("failed to update task: %w", err)
 	}
 
+	// Insert token usage record if provided in callback
+	if callback.TokenUsage != nil {
+		var doc struct {
+			TenantID uuid.UUID
+		}
+		db := u.swarmRepo.GetDB()
+		if err := db.Table("documents").Select("tenant_id").Where("id = ?", task.DocumentID).Scan(&doc).Error; err == nil {
+			totalTokens := callback.TokenUsage.PromptTokens + callback.TokenUsage.CompletionTokens
+			cost := float64(totalTokens) * 0.00000015
+			
+			ledger := map[string]interface{}{
+				"id":                uuid.New(),
+				"tenant_id":         doc.TenantID,
+				"model":             callback.TokenUsage.Model,
+				"prompt_tokens":     callback.TokenUsage.PromptTokens,
+				"completion_tokens": callback.TokenUsage.CompletionTokens,
+				"cost":              cost,
+				"created_at":        time.Now().UTC(),
+			}
+			if err := db.Table("token_usage_ledgers").Create(&ledger).Error; err != nil {
+				log.Printf("[Swarm Callback] Failed to log token usage to ledger: %v", err)
+			} else {
+				log.Printf("[Swarm Callback] Logged %d tokens to ledger for Tenant %s", totalTokens, doc.TenantID.String())
+			}
+		} else {
+			log.Printf("[Swarm Callback] Failed to fetch document tenant_id for logging token usage: %v", err)
+		}
+	}
+
 	// Publish to Redis PubSub for SSE streaming
 	if redisCache, ok := u.redis.(*cache.RedisCache); ok {
 		ssePayload := map[string]interface{}{
@@ -237,6 +269,8 @@ func (u *SwarmUsecase) CommitToBlockchainDirect(taskID, rationaleHash, consensus
 			log.Printf("[Swarm-Direct] ✅ Tx confirmed for task %s in block %d", taskID, receipt.BlockNumber)
 			u.updateBlockchainStatus(ctx, taskID, txHash, "VERIFIED")
 			u.publishBlockchainUpdate(ctx, taskID, txHash, "VERIFIED")
+			// Automatically mint digital audit certificate NFT
+			go u.MintDigitalCertificate(context.Background(), taskID)
 		} else {
 			log.Printf("[Swarm-Direct] ❌ Tx execution failed on-chain for task %s", taskID)
 			u.updateBlockchainStatus(ctx, taskID, txHash, "FAILED")
@@ -266,7 +300,10 @@ func (u *SwarmUsecase) publishBlockchainUpdate(ctx context.Context, taskID, txHa
 				"network": task.BlockchainNet,
 				"status":  status,
 			},
-			"timestamp": time.Now().UnixNano() / int64(time.Millisecond),
+			"nft_token_id":  task.NFTTokenID,
+			"ipfs_cid":      task.IPFSCID,
+			"nft_tx_hash":   task.NFTTxHash,
+			"timestamp":     time.Now().UnixNano() / int64(time.Millisecond),
 		}
 		sseBytes, _ := json.Marshal(ssePayload)
 		redisCache.GetClient().Publish(ctx, "swarm:events", sseBytes)
@@ -307,4 +344,89 @@ func (u *SwarmUsecase) ListSwarmTasks(ctx context.Context, tenantID string, docu
 	}
 	return u.swarmRepo.ListByTenant(ctx, tenantID, finalDocID, limit, offset)
 }
+
+func (u *SwarmUsecase) MintDigitalCertificate(ctx context.Context, taskID string) {
+	if u.nftService == nil {
+		log.Printf("[NFT] NFT Service is not enabled or initialized. Skipping NFT Certificate minting.")
+		return
+	}
+
+	task, err := u.swarmRepo.GetByID(ctx, taskID)
+	if err != nil {
+		log.Printf("[NFT] ❌ Failed to fetch swarm task %s for NFT minting: %v", taskID, err)
+		return
+	}
+
+	log.Printf("[NFT] 🏅 Starting NFT Digital Certificate minting for Swarm Task %s", taskID)
+
+	// 1. Fetch original document details
+	db := u.swarmRepo.GetDB()
+	var doc struct {
+		Title string
+	}
+	err = db.WithContext(ctx).Table("documents").Select("title").Where("id = ?", task.DocumentID).First(&doc).Error
+	if err != nil {
+		log.Printf("[NFT] ⚠️ Failed to fetch document title for task %s, using fallback: %v", taskID, err)
+		doc.Title = "Draft Proposal RAPBD"
+	}
+
+	// 2. Count number of issues/temuans
+	var resultsArray []map[string]interface{}
+	if len(task.Results) > 0 {
+		_ = json.Unmarshal(task.Results, &resultsArray)
+	}
+	totalIssues := len(resultsArray)
+
+	// 3. Generate QR Code pointing to the verification page
+	qrURL := fmt.Sprintf("http://localhost:3000/dashboard/documents/%s", task.DocumentID)
+	qrBytes, err := u.nftService.GenerateQRCode(qrURL)
+	if err != nil {
+		log.Printf("[NFT] ❌ Failed to generate QR Code: %v", err)
+		return
+	}
+
+	// 4. Generate Certificate Cover PNG image
+	coverBytes, err := u.nftService.GenerateCertificateCover(taskID, doc.Title, totalIssues, qrBytes)
+	if err != nil {
+		log.Printf("[NFT] ❌ Failed to generate certificate cover image: %v", err)
+		return
+	}
+
+	// 5. Upload cover image and metadata to IPFS (via Pinata)
+	ipfsCID, err := u.nftService.UploadToIPFS(ctx, coverBytes, taskID, doc.Title, totalIssues)
+	if err != nil {
+		log.Printf("[NFT] ❌ Failed to upload cover to IPFS: %v", err)
+		return
+	}
+	log.Printf("[NFT] 🔗 IPFS Metadata Uploaded successfully. CID: %s", ipfsCID)
+
+	// 6. Mint ERC-721 token
+	tokenURI := fmt.Sprintf("ipfs://%s", ipfsCID)
+	// We will mint the certificate to the platform owner or auditor.
+	// For demo/simplicity, we mint it to the same admin address we are using for the platform wallet.
+	recipientAddr := "0x03252339418744A98F03D4ED979dF36Cd75308D4" 
+	
+	txHash, tokenID, err := u.nftService.MintNFT(ctx, recipientAddr, tokenURI)
+	if err != nil {
+		log.Printf("[NFT] ❌ safeMint transaction failed: %v", err)
+		return
+	}
+
+	log.Printf("[NFT] 🎉 Successfully Minted NFT Certificate! TokenID: %s, TxHash: %s", tokenID.String(), txHash)
+
+	// 7. Update database with NFT info
+	task.NFTTokenID = tokenID.String()
+	task.IPFSCID = ipfsCID
+	task.NFTTxHash = txHash
+	task.UpdatedAt = time.Now()
+
+	if err := u.swarmRepo.Update(ctx, task); err != nil {
+		log.Printf("[NFT] ❌ Failed to update PostgreSQL task with NFT data: %v", err)
+		return
+	}
+
+	// Broadcast update to the frontend via SSE
+	u.publishBlockchainUpdate(ctx, taskID, task.BlockchainTx, task.BlockchainStat)
+}
+
 

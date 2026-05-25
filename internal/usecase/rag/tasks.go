@@ -2,6 +2,8 @@ package rag
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -151,9 +153,14 @@ func (h *DocumentTaskHandler) HandleParseDocument(ctx context.Context, t *asynq.
 		return fmt.Errorf("failed to save parsed text to MongoDB: %w", err)
 	}
 
+	// Compute SHA-256 hash of the raw text
+	shaSum := sha256.Sum256([]byte(rawText))
+	hashHex := hex.EncodeToString(shaSum[:])
+
 	// 5. Update status to pending_qa in PostgreSQL with non-heavy metadata
 	metadata := map[string]interface{}{
 		"parser": "docling",
+		"hash":   hashHex,
 	}
 	if err := h.docRepo.UpdateStatus(ctx, docID, "pending_qa", metadata); err != nil {
 		return fmt.Errorf("failed to mark document pending_qa: %w", err)

@@ -45,6 +45,12 @@ func (r *documentRepository) UpdateStatus(ctx context.Context, id uuid.UUID, sta
 		Updates(updates).Error
 }
 
+func (r *documentRepository) UpdateTitle(ctx context.Context, id uuid.UUID, title string) error {
+	return r.db.WithContext(ctx).Model(&domain.Document{}).
+		Where("id = ?", id).
+		Update("title", title).Error
+}
+
 // StoreChunks atomically inserts all chunks within a single DB transaction.
 // If any insert fails, the entire batch is rolled back.
 func (r *documentRepository) StoreChunks(ctx context.Context, chunks []domain.DocumentChunk) error {

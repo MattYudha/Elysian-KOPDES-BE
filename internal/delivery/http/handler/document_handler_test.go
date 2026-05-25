@@ -21,7 +21,8 @@ type MockDocumentUsecase struct {
 	ListDocumentsFunc func(ctx context.Context, tenantID string, limit, offset int) ([]*domain.Document, int64, error)
 	ApproveFunc       func(ctx context.Context, tenantID, docID uuid.UUID) error
 	DeleteFunc        func(ctx context.Context, tenantID, docID uuid.UUID) error
-	UpdateTextFunc    func(ctx context.Context, tenantID, docID uuid.UUID, text string) error
+	UpdateTextFunc    func(ctx context.Context, tenantID, userID, docID uuid.UUID, text string, title string) error
+	GetRawFunc        func(ctx context.Context, tenantID, docID uuid.UUID) (string, string, error)
 }
 
 func (m *MockDocumentUsecase) GetUploadURL(ctx context.Context, tenantID, userID uuid.UUID, fileName string) (string, string, error) {
@@ -47,11 +48,18 @@ func (m *MockDocumentUsecase) Delete(ctx context.Context, tenantID, docID uuid.U
 	return nil
 }
 
-func (m *MockDocumentUsecase) UpdateText(ctx context.Context, tenantID, docID uuid.UUID, text string) error {
+func (m *MockDocumentUsecase) UpdateText(ctx context.Context, tenantID, userID, docID uuid.UUID, text string, title string) error {
 	if m.UpdateTextFunc != nil {
-		return m.UpdateTextFunc(ctx, tenantID, docID, text)
+		return m.UpdateTextFunc(ctx, tenantID, userID, docID, text, title)
 	}
 	return nil
+}
+
+func (m *MockDocumentUsecase) GetRaw(ctx context.Context, tenantID, docID uuid.UUID) (string, string, error) {
+	if m.GetRawFunc != nil {
+		return m.GetRawFunc(ctx, tenantID, docID)
+	}
+	return "", "", nil
 }
 
 func TestDocumentHandler_Approve(t *testing.T) {

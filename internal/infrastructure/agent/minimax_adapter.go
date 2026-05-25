@@ -47,7 +47,8 @@ func (m *MiniMaxAdapter) Generate(ctx context.Context, prompt string, opts ...in
 			Content: prompt,
 		},
 	}
-	return m.client.GenerateContent(ctx, "", messages)
+	content, _, err := m.client.GenerateContent(ctx, "", messages)
+	return content, err
 }
 
 func (m *MiniMaxAdapter) GenerateDetailed(ctx context.Context, prompt string, opts ...interfaces.GenerateOption) (*interfaces.LLMResponse, error) {

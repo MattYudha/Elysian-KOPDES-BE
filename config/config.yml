@@ -94,3 +94,6 @@ blockchain:
   contract_addr: "0x50d7A710C1a06b15Ee61669007279E03E4B2f233"
   private_key: "0xae724f845dada2a194440be890855048d3f415423a8caae8fa0a54b6aaaec118"
   network: "sepolia"
+  nft_contract_addr: "0xdF0CD6Fae64183ff9798276d633E5591a103CD3D"
+  pinata_api_key: "mock_pinata_api_key"
+  pinata_secret_key: "mock_pinata_secret_key"

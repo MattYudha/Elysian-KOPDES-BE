@@ -33,4 +33,6 @@ type ChatRepository interface {
 
 	CreateMessage(ctx context.Context, msg *ChatMessage) error
 	ListMessages(ctx context.Context, sessionID string) ([]*ChatMessage, error)
+
+	LogTokenUsage(ctx context.Context, tenantID uuid.UUID, model string, promptTokens, completionTokens int) error
 }

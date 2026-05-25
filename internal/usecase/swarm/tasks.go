@@ -122,55 +122,43 @@ func (h *SwarmTaskHandler) startBatchCommitter() {
 
 		log.Printf("[Swarm-Batch-Committer] Found %d pending commits. Processing batch...", len(batchPayloads))
 
-		var taskIDs []string
-		var ratHashes []string
-		var conHashes []string
-		for _, p := range batchPayloads {
-			taskIDs = append(taskIDs, p.TaskID)
-			ratHashes = append(ratHashes, p.RationaleHash)
-			conHashes = append(conHashes, p.ConsensusHash)
-		}
-
-		txHash, err := h.blockchainService.InsertLogBatch(ctx, taskIDs, ratHashes, conHashes)
-		if err != nil {
-			log.Printf("[Swarm-Batch-Committer] ❌ Batch commit failed: %v. Re-queueing individual tasks to avoid loss.", err)
-			for _, jsonVal := range poppedJSONs {
-				_ = rClient.RPush(ctx, "blockchain:pending_commits", jsonVal).Err()
+		var lastTxHash string
+		var commitErr error
+		for i, p := range batchPayloads {
+			txHash, err := h.blockchainService.InsertLog(ctx, p.TaskID, p.RationaleHash, p.ConsensusHash)
+			if err != nil {
+				commitErr = err
+				log.Printf("[Swarm-Batch-Committer] ❌ Individual commit failed for task %s: %v. Re-queueing task to avoid loss.", p.TaskID, err)
+				_ = rClient.RPush(ctx, "blockchain:pending_commits", poppedJSONs[i]).Err()
+			} else {
+				lastTxHash = txHash
+				log.Printf("[Swarm-Batch-Committer] 📨 Submitted tx %s for task %s. Waiting for confirmation...", txHash, p.TaskID)
+				h.updateBlockchainStatus(ctx, p.TaskID, txHash, "PENDING_CONFIRMATION")
+				
+				go func(tx string, payload CommitBlockchainPayload) {
+					bgCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+					defer cancel()
+					
+					receipt, err := h.blockchainService.WaitForConfirmation(bgCtx, tx, 90*time.Second)
+					if err != nil {
+						log.Printf("[Swarm-Batch-Worker] ⚠️ Wait for confirmation timed out for task %s, tx: %s", payload.TaskID, tx)
+						h.updateBlockchainStatus(bgCtx, payload.TaskID, tx, "FAILED")
+						return
+					}
+					
+					if receipt.Status == 1 {
+						log.Printf("[Swarm-Batch-Worker] ✅ Tx confirmed for task %s, tx: %s in block %d", payload.TaskID, tx, receipt.BlockNumber)
+						h.updateBlockchainStatus(bgCtx, payload.TaskID, tx, "VERIFIED")
+					} else {
+						log.Printf("[Swarm-Batch-Worker] ❌ Tx execution failed on-chain for task %s, tx: %s", payload.TaskID, tx)
+						h.updateBlockchainStatus(bgCtx, payload.TaskID, tx, "FAILED")
+					}
+				}(txHash, p)
 			}
+		}
+		if commitErr != nil && lastTxHash == "" {
 			continue
 		}
-
-		log.Printf("[Swarm-Batch-Committer] 📨 Submitted batch tx %s for %d tasks. Waiting for confirmation...", txHash, len(taskIDs))
-
-		for _, p := range batchPayloads {
-			h.updateBlockchainStatus(ctx, p.TaskID, txHash, "PENDING_CONFIRMATION")
-		}
-
-		go func(tx string, payloads []CommitBlockchainPayload) {
-			bgCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-			defer cancel()
-
-			receipt, err := h.blockchainService.WaitForConfirmation(bgCtx, tx, 90*time.Second)
-			if err != nil {
-				log.Printf("[Swarm-Batch-Worker] ⚠️ Wait for confirmation timed out for tx: %s", tx)
-				for _, p := range payloads {
-					h.updateBlockchainStatus(bgCtx, p.TaskID, tx, "FAILED")
-				}
-				return
-			}
-
-			if receipt.Status == 1 {
-				log.Printf("[Swarm-Batch-Worker] ✅ Tx confirmed for batch tx: %s in block %d", tx, receipt.BlockNumber)
-				for _, p := range payloads {
-					h.updateBlockchainStatus(bgCtx, p.TaskID, tx, "VERIFIED")
-				}
-			} else {
-				log.Printf("[Swarm-Batch-Worker] ❌ Tx execution failed on-chain for batch tx: %s", tx)
-				for _, p := range payloads {
-					h.updateBlockchainStatus(bgCtx, p.TaskID, tx, "FAILED")
-				}
-			}
-		}(txHash, batchPayloads)
 	}
 }
 
@@ -218,7 +206,10 @@ func (h *SwarmTaskHandler) publishBlockchainUpdate(ctx context.Context, taskID, 
 				"network": task.BlockchainNet,
 				"status":  status,
 			},
-			"timestamp": time.Now().UnixNano() / int64(time.Millisecond),
+			"nft_token_id":  task.NFTTokenID,
+			"ipfs_cid":      task.IPFSCID,
+			"nft_tx_hash":   task.NFTTxHash,
+			"timestamp":     time.Now().UnixNano() / int64(time.Millisecond),
 		}
 		sseBytes, _ := json.Marshal(ssePayload)
 		redisCache.GetClient().Publish(ctx, "swarm:events", sseBytes)

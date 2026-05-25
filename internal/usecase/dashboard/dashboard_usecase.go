@@ -196,6 +196,8 @@ func (uc *dashboardUseCase) GetStats(ctx context.Context, tenantID string) (map[
 	`, tid).Scan(&savings)
 
 	// ── Regional markup heatmap ───────────────────────────────────────────────
+	// Only include regions that have at least one FLAGGED item.
+	// Filter: item->'status' = 'FLAGGED' AND markup > 0.
 	type HeatmapPoint struct {
 		Region       string  `json:"region"`
 		FlaggedCount int64   `json:"flagged_count"`
@@ -204,8 +206,8 @@ func (uc *dashboardUseCase) GetStats(ctx context.Context, tenantID string) (map[
 	var heatmap []HeatmapPoint
 	_ = uc.db.WithContext(ctx).Raw(`
 		SELECT 
-			COALESCE(NULLIF(item->>'region', ''), 'Unknown') as region,
-			COUNT(CASE WHEN item->>'status' = 'FLAGGED' THEN 1 END) as flagged_count,
+			COALESCE(NULLIF(TRIM(item->>'region'), ''), 'Unknown') as region,
+			COUNT(*) as flagged_count,
 			COALESCE(SUM(
 				GREATEST(
 					COALESCE(CAST(item->>'requested_price' AS NUMERIC), 0) - COALESCE(CAST(item->>'max_price' AS NUMERIC), 0),
@@ -218,7 +220,10 @@ func (uc *dashboardUseCase) GetStats(ctx context.Context, tenantID string) (map[
 		WHERE swarm_tasks.status = 'COMPLETED' 
 		  AND swarm_tasks.results IS NOT NULL
 		  AND documents.tenant_id = ?
-		GROUP BY item->>'region'
+		  AND item->>'status' = 'FLAGGED'
+		  AND COALESCE(CAST(item->>'requested_price' AS NUMERIC), 0) > COALESCE(CAST(item->>'max_price' AS NUMERIC), 0)
+		GROUP BY COALESCE(NULLIF(TRIM(item->>'region'), ''), 'Unknown')
+		HAVING COUNT(*) > 0
 		ORDER BY total_markup DESC
 	`, tid).Scan(&heatmap)
 

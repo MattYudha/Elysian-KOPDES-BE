@@ -86,8 +86,16 @@ func AuthMiddleware(jwtSvc *auth.JWTService, userRepo repository.UserRepository,
 
 		// Detect resolved/fallback tenant ID if it changed
 		resolvedTenantID := tenantID
-		if len(roles) > 0 && roles[0].TenantID != nil {
-			resolvedTenantID = roles[0].TenantID.String()
+		if len(roles) > 0 {
+			if tenantID != "" {
+				resolvedTenantID = tenantID
+			} else if roles[0].TenantID != nil {
+				resolvedTenantID = roles[0].TenantID.String()
+			} else {
+				resolvedTenantID = ""
+			}
+		} else {
+			resolvedTenantID = ""
 		}
 
 		// Ultimate Fallback: if resolvedTenantID is still not a valid UUID, resolve it from the database!
@@ -219,8 +227,16 @@ func OptionalAuth(jwtSvc *auth.JWTService, userRepo repository.UserRepository, r
 
 		// Detect resolved/fallback tenant ID if it changed
 		resolvedTenantID := tenantID
-		if len(roles) > 0 && roles[0].TenantID != nil {
-			resolvedTenantID = roles[0].TenantID.String()
+		if len(roles) > 0 {
+			if tenantID != "" {
+				resolvedTenantID = tenantID
+			} else if roles[0].TenantID != nil {
+				resolvedTenantID = roles[0].TenantID.String()
+			} else {
+				resolvedTenantID = ""
+			}
+		} else {
+			resolvedTenantID = ""
 		}
 
 		// Ultimate Fallback: if resolvedTenantID is still not a valid UUID, resolve it from the database!

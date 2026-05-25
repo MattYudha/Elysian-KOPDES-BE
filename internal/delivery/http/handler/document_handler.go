@@ -1,8 +1,12 @@
 package handler
 
 import (
+	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
+	"strings"
 
 	"github.com/Elysian-Rebirth/backend-go/internal/domain"
 	"github.com/Elysian-Rebirth/backend-go/internal/middleware"
@@ -221,12 +225,7 @@ func (h *DocumentHandler) Delete(c *gin.Context) {
 // @Router       /api/v1/documents/{id}/text [patch]
 func (h *DocumentHandler) UpdateText(c *gin.Context) {
 	docIDStr := c.Param("id")
-	docID, err := uuid.Parse(docIDStr)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, ErrorResponse{Error: "Invalid document ID path parameter"})
-		return
-	}
-
+	user := middleware.MustGetUserFromContext(c)
 	tenantIDStr := middleware.MustGetTenantIDFromContext(c)
 	tenantID, err := uuid.Parse(tenantIDStr)
 	if err != nil {
@@ -234,15 +233,24 @@ func (h *DocumentHandler) UpdateText(c *gin.Context) {
 		return
 	}
 
+	var docID uuid.UUID
+	if _, err = uuid.Parse(docIDStr); err != nil {
+		// Non-UUID (e.g. "draft-1"), resolve to deterministic draft UUID
+		docID = uuid.NewSHA1(uuid.NameSpaceDNS, []byte("draft-"+tenantIDStr+"-"+docIDStr))
+	} else {
+		docID, _ = uuid.Parse(docIDStr)
+	}
+
 	var req struct {
 		ExtractedText string `json:"extracted_text" binding:"required"`
+		Title         string `json:"title"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, ErrorResponse{Error: err.Error()})
 		return
 	}
 
-	err = h.usecase.UpdateText(c.Request.Context(), tenantID, docID, req.ExtractedText)
+	err = h.usecase.UpdateText(c.Request.Context(), tenantID, user.ID, docID, req.ExtractedText, req.Title)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, ErrorResponse{Error: err.Error()})
 		return
@@ -251,5 +259,89 @@ func (h *DocumentHandler) UpdateText(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"status":  "success",
 		"message": "Document text updated successfully",
+	})
+}
+
+// GetRaw godoc
+// @Summary      Get raw staging document text
+// @Description  Returns the full raw text and its SHA-256 hash from MongoDB staging area
+// @Tags         knowledge
+// @Produce      json
+// @Param        id   path  string  true  "Document ID"
+// @Success      200  {object}  map[string]interface{}
+// @Failure      400  {object}  ErrorResponse
+// @Security     BearerAuth
+// @Router       /api/v1/documents/{id}/raw [get]
+func (h *DocumentHandler) GetRaw(c *gin.Context) {
+	docIDStr := c.Param("id")
+	tenantIDStr := middleware.MustGetTenantIDFromContext(c)
+	tenantID, err := uuid.Parse(tenantIDStr)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, ErrorResponse{Error: "Invalid X-Tenant-ID header"})
+		return
+	}
+
+	var docID uuid.UUID
+	if _, err = uuid.Parse(docIDStr); err != nil {
+		// Non-UUID (e.g. "draft-1"), resolve to deterministic draft UUID
+		docID = uuid.NewSHA1(uuid.NameSpaceDNS, []byte("draft-"+tenantIDStr+"-"+docIDStr))
+	} else {
+		docID, _ = uuid.Parse(docIDStr)
+	}
+
+	text, hash, err := h.usecase.GetRaw(c.Request.Context(), tenantID, docID)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, ErrorResponse{Error: err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"id":       docID.String(),
+		"raw_text": text,
+		"hash":     hash,
+	})
+}
+
+// MockUpload handles PUT request directly from the browser for local testing when S3 is mocked
+func (h *DocumentHandler) MockUpload(c *gin.Context) {
+	key := c.Query("key")
+	if key == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "key query parameter is required"})
+		return
+	}
+
+	// For security in local dev, make sure key does not escape directory (prevent path traversal)
+	cleanKey := filepath.Clean(key)
+	if filepath.IsAbs(cleanKey) || strings.Contains(cleanKey, "..") {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid key path"})
+		return
+	}
+
+	// Create parent directory
+	mockFilePath := filepath.Join("tmp", "s3_mock", cleanKey)
+	err := os.MkdirAll(filepath.Dir(mockFilePath), 0755)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create local mock directory: " + err.Error()})
+		return
+	}
+
+	// Save request body to file
+	outFile, err := os.Create(mockFilePath)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create mock file: " + err.Error()})
+		return
+	}
+	defer outFile.Close()
+
+	_, err = io.Copy(outFile, c.Request.Body)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to write mock file content: " + err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"status":  "success",
+		"message": "Mock upload successful",
+		"key":     key,
 	})
 }

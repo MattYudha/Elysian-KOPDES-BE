@@ -2,6 +2,9 @@ package document
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -30,7 +33,7 @@ func (u *documentUsecase) GetUploadURL(ctx context.Context, tenantID, userID uui
 	objectKey := fmt.Sprintf("documents/%s/%s/%s_%s", tenantID.String(), userID.String(), uuid.NewString(), fileName)
 	if u.s3 == nil {
 		// Mock upload URL for local development/offline testing
-		mockURL := fmt.Sprintf("http://localhost:7777/api/v1/documents/mock-upload?key=%s", objectKey)
+		mockURL := fmt.Sprintf("http://localhost:7777/mock-upload?key=%s", objectKey)
 		return mockURL, objectKey, nil
 	}
 	url, err := u.s3.PresignPutURL(ctx, objectKey, 15*time.Minute)
@@ -147,19 +150,111 @@ func (u *documentUsecase) Delete(ctx context.Context, tenantID, docID uuid.UUID)
 	return u.repo.Delete(ctx, tenantID, docID)
 }
 
-func (u *documentUsecase) UpdateText(ctx context.Context, tenantID, docID uuid.UUID, text string) error {
+func (u *documentUsecase) UpdateText(ctx context.Context, tenantID, userID, docID uuid.UUID, text string, title string) error {
 	doc, err := u.repo.FindByID(ctx, docID.String())
 	if err != nil {
-		return err
-	}
-	if doc.TenantID != tenantID {
-		return fmt.Errorf("unauthorized: document does not belong to your tenant")
+		// Document not found in Postgres, auto-create a draft record to satisfy foreign key
+		docTitle := "Draft Document (" + docID.String()[:8] + ")"
+		if title != "" {
+			docTitle = title
+		}
+		doc = &domain.Document{
+			ID:            docID,
+			TenantID:      tenantID,
+			UserID:        userID,
+			Title:         docTitle,
+			Category:      "general",
+			Status:        "draft",
+			CreatedAt:     time.Now(),
+			LastUpdatedAt: time.Now(),
+		}
+		if err := u.repo.Create(ctx, doc); err != nil {
+			return fmt.Errorf("failed to auto-create draft document record in Postgres: %w", err)
+		}
+	} else {
+		if doc.TenantID != tenantID {
+			return fmt.Errorf("unauthorized: document does not belong to your tenant")
+		}
+		// Update title if provided and changed
+		if title != "" && doc.Title != title {
+			if err := u.repo.UpdateTitle(ctx, docID, title); err != nil {
+				return fmt.Errorf("failed to update document title: %w", err)
+			}
+			doc.Title = title
+		}
 	}
 
 	// Update raw plain text in MongoDB Staging Area
 	if err := u.mongoClient.UpdateText(ctx, docID.String(), text); err != nil {
-		return fmt.Errorf("failed to update text in MongoDB staging: %w", err)
+		// Staging record missing in MongoDB, save/upsert a new record
+		stagingDoc := &database.StagingDocument{
+			ID:        docID.String(),
+			TenantID:  tenantID.String(),
+			FileName:  doc.Title,
+			RawText:   text,
+			Status:    database.StatusPendingQA,
+			CreatedAt: time.Now(),
+			UpdatedAt: time.Now(),
+		}
+		if err := u.mongoClient.SaveDocument(ctx, stagingDoc); err != nil {
+			return fmt.Errorf("failed to save raw text to MongoDB staging: %w", err)
+		}
+	}
+
+	// Compute SHA-256 hash of the text
+	shaSum := sha256.Sum256([]byte(text))
+	hashHex := hex.EncodeToString(shaSum[:])
+
+	// Parse existing metadata and insert/update hash
+	var metadata map[string]interface{}
+	if len(doc.AiAnalysisJSON) > 0 {
+		_ = json.Unmarshal([]byte(doc.AiAnalysisJSON), &metadata)
+	}
+	if metadata == nil {
+		metadata = make(map[string]interface{})
+	}
+	metadata["hash"] = hashHex
+
+	// Update PostgreSQL with updated metadata
+	if err := u.repo.UpdateStatus(ctx, docID, doc.Status, metadata); err != nil {
+		return fmt.Errorf("failed to update document hash in Postgres: %w", err)
 	}
 
 	return nil
+}
+
+func (u *documentUsecase) GetRaw(ctx context.Context, tenantID, docID uuid.UUID) (string, string, error) {
+	doc, err := u.repo.FindByID(ctx, docID.String())
+	if err != nil {
+		return "", "", err
+	}
+	if doc.TenantID != tenantID {
+		return "", "", fmt.Errorf("unauthorized: document does not belong to your tenant")
+	}
+
+	// Retrieve staging document from MongoDB
+	stagingDoc, err := u.mongoClient.GetDocument(ctx, docID.String())
+	if err != nil {
+		return "", "", fmt.Errorf("failed to retrieve staging document from MongoDB: %w", err)
+	}
+
+	// Retrieve original hash recorded in PostgreSQL
+	var metadata map[string]interface{}
+	if len(doc.AiAnalysisJSON) > 0 {
+		_ = json.Unmarshal([]byte(doc.AiAnalysisJSON), &metadata)
+	}
+	dbHash := ""
+	if metadata != nil {
+		if h, ok := metadata["hash"].(string); ok {
+			dbHash = h
+		}
+	}
+
+	// Fallback to computing on-the-fly if no hash is recorded yet
+	if dbHash == "" {
+		shaSum := sha256.Sum256([]byte(stagingDoc.RawText))
+		dbHash = hex.EncodeToString(shaSum[:])
+	}
+
+	return stagingDoc.RawText, dbHash, nil
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/Elysian-Rebirth/backend-go/internal/domain"
+	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
 
@@ -86,4 +87,16 @@ func (r *chatRepository) ListMessages(ctx context.Context, sessionID string) ([]
 	}
 
 	return messages, nil
+}
+
+func (r *chatRepository) LogTokenUsage(ctx context.Context, tenantID uuid.UUID, model string, promptTokens, completionTokens int) error {
+	cost := float64(promptTokens+completionTokens) * 0.00000015
+	err := r.db.WithContext(ctx).Exec(
+		"INSERT INTO token_usage_ledgers (id, tenant_id, model, prompt_tokens, completion_tokens, cost, created_at) VALUES (?, ?, ?, ?, ?, ?, NOW())",
+		uuid.New(), tenantID, model, promptTokens, completionTokens, cost,
+	).Error
+	if err != nil {
+		return fmt.Errorf("failed to log token usage: %w", err)
+	}
+	return nil
 }

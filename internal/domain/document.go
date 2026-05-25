@@ -36,6 +36,7 @@ type DocumentChunk struct {
 type DocumentRepository interface {
 	Create(ctx context.Context, doc *Document) error
 	UpdateStatus(ctx context.Context, id uuid.UUID, status string, metadata map[string]interface{}) error
+	UpdateTitle(ctx context.Context, id uuid.UUID, title string) error
 	StoreChunks(ctx context.Context, chunks []DocumentChunk) error
 	FindByTenant(ctx context.Context, tenantID string, limit, offset int) ([]*Document, int64, error)
 	FindByID(ctx context.Context, id string) (*Document, error)
@@ -74,5 +75,6 @@ type DocumentUsecase interface {
 	ListDocuments(ctx context.Context, tenantID string, limit, offset int) ([]*Document, int64, error)
 	Approve(ctx context.Context, tenantID, docID uuid.UUID) error
 	Delete(ctx context.Context, tenantID, docID uuid.UUID) error
-	UpdateText(ctx context.Context, tenantID, docID uuid.UUID, text string) error
+	UpdateText(ctx context.Context, tenantID, userID, docID uuid.UUID, text string, title string) error
+	GetRaw(ctx context.Context, tenantID, docID uuid.UUID) (text string, hash string, err error)
 }

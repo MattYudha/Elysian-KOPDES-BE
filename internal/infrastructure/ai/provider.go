@@ -27,7 +27,8 @@ func (p *MiniMaxProvider) Generate(ctx context.Context, prompt string, model str
 			Content: prompt,
 		},
 	}
-	return p.client.GenerateContent(ctx, "", messages)
+	text, _, err := p.client.GenerateContent(ctx, "", messages)
+	return text, err
 }
 
 // GeminiProvider maps to MiniMaxProvider to satisfy the "all-in MiniMax" requirement across the codebase.

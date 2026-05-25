@@ -115,12 +115,19 @@ type ChatChoice struct {
 	FinishReason string      `json:"finish_reason"`
 }
 
+type Usage struct {
+	PromptTokens     int `json:"prompt_tokens"`
+	CompletionTokens int `json:"completion_tokens"`
+	TotalTokens      int `json:"total_tokens"`
+}
+
 type ChatResponse struct {
 	Choices  []ChatChoice `json:"choices"`
 	BaseResp BaseResp     `json:"base_resp"`
+	Usage    Usage        `json:"usage"`
 }
 
-func (c *Client) GenerateContent(ctx context.Context, systemInstruction string, messages []ChatMessage) (string, error) {
+func (c *Client) GenerateContent(ctx context.Context, systemInstruction string, messages []ChatMessage) (string, Usage, error) {
 	var reqMessages []ChatMessage
 	if systemInstruction != "" {
 		reqMessages = append(reqMessages, ChatMessage{
@@ -136,41 +143,41 @@ func (c *Client) GenerateContent(ctx context.Context, systemInstruction string, 
 	}
 	reqJSON, err := json.Marshal(reqBody)
 	if err != nil {
-		return "", err
+		return "", Usage{}, err
 	}
 
 	req, err := http.NewRequestWithContext(ctx, "POST", c.baseURL+"/chat/completions", bytes.NewBuffer(reqJSON))
 	if err != nil {
-		return "", err
+		return "", Usage{}, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+c.apiKey)
 
 	resp, err := c.client.Do(req)
 	if err != nil {
-		return "", err
+		return "", Usage{}, err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("minimax api returned status: %d", resp.StatusCode)
+		return "", Usage{}, fmt.Errorf("minimax api returned status: %d", resp.StatusCode)
 	}
 
 	var chatResp ChatResponse
 	if err := json.NewDecoder(resp.Body).Decode(&chatResp); err != nil {
-		return "", err
+		return "", Usage{}, err
 	}
 
 	if chatResp.BaseResp.StatusCode != 0 {
-		return "", fmt.Errorf("minimax api error: %s (code %d)", chatResp.BaseResp.StatusMsg, chatResp.BaseResp.StatusCode)
+		return "", Usage{}, fmt.Errorf("minimax api error: %s (code %d)", chatResp.BaseResp.StatusMsg, chatResp.BaseResp.StatusCode)
 	}
 
 	if len(chatResp.Choices) == 0 {
-		return "", fmt.Errorf("no response text returned from minimax")
+		return "", Usage{}, fmt.Errorf("no response text returned from minimax")
 	}
 
 	content := chatResp.Choices[0].Message.Content
 	re := regexp.MustCompile(`(?s)<think>.*?</think>`)
 	content = re.ReplaceAllString(content, "")
-	return strings.TrimSpace(content), nil
+	return strings.TrimSpace(content), chatResp.Usage, nil
 }

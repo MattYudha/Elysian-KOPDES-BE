@@ -245,6 +245,7 @@ func main() {
 
 	// Blockchain Service (optional — only if configured)
 	var bcService *blockchain.AuditTrailService
+	var nftService *blockchain.NFTService
 	if cfg.Blockchain.Enabled && cfg.Blockchain.RPCURL != "" {
 		var err error
 		bcService, err = blockchain.NewAuditTrailService(
@@ -259,6 +260,24 @@ func main() {
 		} else {
 			log.Printf("Blockchain service connected: network=%s, contract=%s", cfg.Blockchain.Network, cfg.Blockchain.ContractAddr)
 		}
+
+		if cfg.Blockchain.NFTContractAddr != "" {
+			nftService, err = blockchain.NewNFTService(
+				cfg.Blockchain.RPCURL,
+				cfg.Blockchain.NFTContractAddr,
+				cfg.Blockchain.PrivateKey,
+				cfg.Blockchain.PinataAPIKey,
+				cfg.Blockchain.PinataSecretKey,
+				cfg.Blockchain.Network,
+			)
+			if err != nil {
+				log.Printf("[WARN] NFT blockchain service initialization failed: %v — digital certificates will not be minted", err)
+				nftService = nil
+			} else {
+				log.Printf("NFT blockchain service connected: network=%s, contract=%s", cfg.Blockchain.Network, cfg.Blockchain.NFTContractAddr)
+			}
+		}
+
 		defer func() {
 			if bcService != nil {
 				bcService.Close()
@@ -294,7 +313,7 @@ func main() {
 	}()
 
 	overrideRepo := mongodbRepo.NewOverrideRepository(mongoStaging)
-	swarmUsecase := swarm.NewSwarmUsecase(swarmRepo, overrideRepo, redisCache, bcService, asynqClient)
+	swarmUsecase := swarm.NewSwarmUsecase(swarmRepo, overrideRepo, redisCache, bcService, asynqClient, nftService)
 	swarmHandler := handler.NewSwarmHandler(swarmUsecase, redisCache)
 	blockchainHandler := handler.NewBlockchainHandler(swarmRepo, bcService)
 
