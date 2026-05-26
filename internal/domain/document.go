@@ -26,7 +26,7 @@ type DocumentChunk struct {
 	TenantID   uuid.UUID `gorm:"type:uuid;not null;index" json:"tenant_id"` // Untuk pre-filtering pgvector
 	DocumentID uuid.UUID `gorm:"type:uuid;not null;index" json:"document_id"`
 	Content    string    `gorm:"type:text;not null" json:"content"`
-	Embedding  []float32 `gorm:"type:vector(1536)" json:"-"` // pgvector integration
+	Embedding  []float32 `gorm:"-" json:"-"` // pgvector integration (ignored by GORM)
 	ChunkIndex int       `gorm:"not null" json:"chunk_index"`
 	PageNumber int       `gorm:"not null;default:1" json:"page_number"`
 	Category   string    `gorm:"type:varchar(50);default:'general'" json:"category"`
@@ -75,6 +75,6 @@ type DocumentUsecase interface {
 	ListDocuments(ctx context.Context, tenantID string, limit, offset int) ([]*Document, int64, error)
 	Approve(ctx context.Context, tenantID, docID uuid.UUID) error
 	Delete(ctx context.Context, tenantID, docID uuid.UUID) error
-	UpdateText(ctx context.Context, tenantID, userID, docID uuid.UUID, text string, title string) error
+	UpdateText(ctx context.Context, tenantID, userID, docID uuid.UUID, text string, title string, status string) error
 	GetRaw(ctx context.Context, tenantID, docID uuid.UUID) (text string, hash string, err error)
 }

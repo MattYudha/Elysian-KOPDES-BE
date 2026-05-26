@@ -65,6 +65,8 @@ func (h *GuardrailHandler) getDB() (*gorm.DB, error) {
 			h.dbErr = err
 			return
 		}
+		// Try to enable pg_trgm extension on nemesis_db
+		_ = db.Exec("CREATE EXTENSION IF NOT EXISTS pg_trgm").Error
 		h.db = db
 	})
 	return h.db, h.dbErr
@@ -80,10 +82,11 @@ type PrecheckRequest struct {
 }
 
 type StandardPriceInfo struct {
-	ItemName string  `json:"item_name"`
-	Category string  `json:"category"`
-	MaxPrice float64 `json:"max_price"`
-	MinSpecs string  `json:"min_specs"`
+	ItemName   string  `json:"item_name"`
+	Category   string  `json:"category"`
+	MaxPrice   float64 `json:"max_price"`
+	MinSpecs   string  `json:"min_specs"`
+	Similarity float64 `json:"similarity"`
 }
 
 type PrecheckResponseItem struct {
@@ -94,6 +97,8 @@ type PrecheckResponseItem struct {
 	ExcessAmount     float64 `json:"excess_amount"`
 	StandardCategory string  `json:"standard_category"`
 	MinSpecs         string  `json:"min_specs"`
+	MatchedName      string  `json:"matched_name,omitempty"`
+	Similarity       float64 `json:"similarity,omitempty"`
 }
 
 func (h *GuardrailHandler) Precheck(c *gin.Context) {
@@ -138,37 +143,53 @@ func (h *GuardrailHandler) Precheck(c *gin.Context) {
 				ItemCategory string  `gorm:"column:item_category"`
 				MaxPrice     float64 `gorm:"column:max_price"`
 				MinSpecs     string  `gorm:"column:min_specs"`
+				Similarity   float64 `gorm:"column:smpl"`
 			}
 			var dbItem DBStandardPrice
-			err := db.Table("standard_price").Where("item_name ILIKE ?", item.ItemName).First(&dbItem).Error
-			if err != nil && errors.Is(err, gorm.ErrRecordNotFound) {
-				words := strings.Fields(item.ItemName)
-				var cleanWords []string
-				for _, w := range words {
-					wLower := strings.ToLower(w)
-					isNum := true
-					for _, ch := range w {
-						if ch < '0' || ch > '9' {
-							isNum = false
-							break
+
+			// 1. Try fuzzy matching using pg_trgm first
+			trgmErr := db.Raw(`
+				SELECT item_name, item_category, max_price, min_specs, similarity(item_name, ?) as smpl 
+				FROM standard_price 
+				WHERE (item_name % ? OR similarity(item_name, ?) > 0.35)
+				ORDER BY smpl DESC LIMIT 1`, item.ItemName, item.ItemName, item.ItemName).Scan(&dbItem).Error
+
+			// 2. Fallback to standard ILIKE search if trigram returns empty or errors out
+			if trgmErr != nil || dbItem.ItemName == "" {
+				err = db.Table("standard_price").Where("item_name ILIKE ?", item.ItemName).First(&dbItem).Error
+				if err != nil && errors.Is(err, gorm.ErrRecordNotFound) {
+					words := strings.Fields(item.ItemName)
+					var cleanWords []string
+					for _, w := range words {
+						wLower := strings.ToLower(w)
+						isNum := true
+						for _, ch := range w {
+							if ch < '0' || ch > '9' {
+								isNum = false
+								break
+							}
+						}
+						isUnit := wLower == "unit" || wLower == "sak" || wLower == "pcs" || wLower == "buah" || wLower == "box" || wLower == "kg"
+						if !isNum && !isUnit {
+							cleanWords = append(cleanWords, w)
 						}
 					}
-					isUnit := wLower == "unit" || wLower == "sak" || wLower == "pcs" || wLower == "buah" || wLower == "box" || wLower == "kg"
-					if !isNum && !isUnit {
-						cleanWords = append(cleanWords, w)
+					if len(cleanWords) > 0 {
+						_ = db.Table("standard_price").Where("item_name ILIKE ?", "%"+cleanWords[0]+"%").First(&dbItem).Error
 					}
 				}
-				if len(cleanWords) > 0 {
-					_ = db.Table("standard_price").Where("item_name ILIKE ?", "%"+cleanWords[0]+"%").First(&dbItem).Error
+				if dbItem.ItemName != "" {
+					dbItem.Similarity = 1.0 // ILIKE exact or substring match fallback
 				}
 			}
 
 			if dbItem.ItemName != "" {
 				stdInfo = StandardPriceInfo{
-					ItemName: dbItem.ItemName,
-					Category: dbItem.ItemCategory,
-					MaxPrice: dbItem.MaxPrice,
-					MinSpecs: dbItem.MinSpecs,
+					ItemName:   dbItem.ItemName,
+					Category:   dbItem.ItemCategory,
+					MaxPrice:   dbItem.MaxPrice,
+					MinSpecs:   dbItem.MinSpecs,
+					Similarity: dbItem.Similarity,
 				}
 				if hasRedis {
 					if infoBytes, err := json.Marshal(stdInfo); err == nil {
@@ -193,6 +214,8 @@ func (h *GuardrailHandler) Precheck(c *gin.Context) {
 			ExcessAmount:     excessAmount,
 			StandardCategory: stdInfo.Category,
 			MinSpecs:         stdInfo.MinSpecs,
+			MatchedName:      stdInfo.ItemName,
+			Similarity:       stdInfo.Similarity,
 		})
 	}
 

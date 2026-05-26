@@ -113,81 +113,152 @@ func (r *documentRepository) HybridSearch(ctx context.Context, params domain.Hyb
 		params.RRFConstant = 60 // original RRF paper default
 	}
 
-	// Step 1: Set ef_search for this session to control the HNSW accuracy/speed trade-off.
-	// Higher values scan more nodes in the HNSW graph → more accurate but slower.
-	// This MUST be done before the vector query on the same connection.
-	efSearchSQL := fmt.Sprintf("SET LOCAL hnsw.ef_search = %d", params.EfSearch)
-	if err := r.db.WithContext(ctx).Exec(efSearchSQL).Error; err != nil {
-		return nil, fmt.Errorf("failed to set ef_search: %w", err)
+	// Detect if pgvector embedding column exists
+	var hasEmbedding bool
+	err := r.db.WithContext(ctx).Raw(`
+		SELECT EXISTS (
+			SELECT 1 
+			FROM information_schema.columns 
+			WHERE table_name = 'document_chunks' AND column_name = 'embedding'
+		)
+	`).Scan(&hasEmbedding).Error
+	if err != nil {
+		hasEmbedding = false
 	}
 
-	// Step 2: Format the embedding vector for pgvector
-	vecStr := pgvectorFormat(params.QueryEmbedding)
+	var searchSQL string
+	var queryArgs []interface{}
 
-	// Step 3: RRF Hybrid Search query
-	// Both CTEs are pre-filtered by tenant_id BEFORE touching any index.
-	// This prevents cross-tenant data leakage at the SQL level.
-	searchSQL := fmt.Sprintf(`
-		WITH
-		vector_search AS (
+	if hasEmbedding {
+		// Step 1: Set ef_search for this session to control the HNSW accuracy/speed trade-off.
+		// Higher values scan more nodes in the HNSW graph → more accurate but slower.
+		// This MUST be done before the vector query on the same connection.
+		efSearchSQL := fmt.Sprintf("SET LOCAL hnsw.ef_search = %d", params.EfSearch)
+		if err := r.db.WithContext(ctx).Exec(efSearchSQL).Error; err != nil {
+			return nil, fmt.Errorf("failed to set ef_search: %w", err)
+		}
+
+		// Step 2: Format the embedding vector for pgvector
+		vecStr := pgvectorFormat(params.QueryEmbedding)
+
+		// Step 3: RRF Hybrid Search query
+		searchSQL = fmt.Sprintf(`
+			WITH
+			vector_search AS (
+				SELECT
+					dc.id        AS chunk_id,
+					dc.document_id,
+					dc.content,
+					ROW_NUMBER() OVER (ORDER BY dc.embedding <=> '%s'::vector) AS rank
+				FROM document_chunks dc
+				WHERE dc.tenant_id = '%s'
+				ORDER BY dc.embedding <=> '%s'::vector
+				LIMIT %d
+			),
+			fts_search AS (
+				SELECT
+					dc.id        AS chunk_id,
+					dc.document_id,
+					dc.content,
+					ROW_NUMBER() OVER (ORDER BY ts_rank(dc.content_tsv, query) DESC) AS rank
+				FROM document_chunks dc,
+					to_tsquery('english', ?) AS query
+				WHERE dc.tenant_id = '%s'
+				  AND dc.content_tsv @@ query
+				ORDER BY ts_rank(dc.content_tsv, query) DESC
+				LIMIT %d
+			),
+			rrf AS (
+				SELECT
+					COALESCE(v.chunk_id, f.chunk_id)       AS chunk_id,
+					COALESCE(v.document_id, f.document_id) AS document_id,
+					COALESCE(v.content, f.content)         AS content,
+					COALESCE(v.rank, %d + 1)               AS vector_rank,
+					COALESCE(f.rank, %d + 1)               AS fts_rank,
+					(1.0 / (%d + COALESCE(v.rank, %d + 1)) +
+					 1.0 / (%d + COALESCE(f.rank, %d + 1))) AS rrf_score
+				FROM vector_search v
+				FULL OUTER JOIN fts_search f ON v.chunk_id = f.chunk_id
+			)
 			SELECT
-				dc.id        AS chunk_id,
-				dc.document_id,
-				dc.content,
-				ROW_NUMBER() OVER (ORDER BY dc.embedding <=> '%s'::vector) AS rank
-			FROM document_chunks dc
-			WHERE dc.tenant_id = '%s'
-			ORDER BY dc.embedding <=> '%s'::vector
-			LIMIT %d
-		),
-		fts_search AS (
-			SELECT
-				dc.id        AS chunk_id,
-				dc.document_id,
-				dc.content,
-				ROW_NUMBER() OVER (ORDER BY ts_rank(dc.content_tsv, query) DESC) AS rank
-			FROM document_chunks dc,
-				to_tsquery('english', $1) AS query
-			WHERE dc.tenant_id = '%s'
-			  AND dc.content_tsv @@ query
-			ORDER BY ts_rank(dc.content_tsv, query) DESC
-			LIMIT %d
-		),
-		rrf AS (
-			SELECT
-				COALESCE(v.chunk_id, f.chunk_id)       AS chunk_id,
-				COALESCE(v.document_id, f.document_id) AS document_id,
-				COALESCE(v.content, f.content)         AS content,
-				COALESCE(v.rank, %d + 1)               AS vector_rank,
-				COALESCE(f.rank, %d + 1)               AS fts_rank,
-				(1.0 / (%d + COALESCE(v.rank, %d + 1)) +
-				 1.0 / (%d + COALESCE(f.rank, %d + 1))) AS rrf_score
-			FROM vector_search v
-			FULL OUTER JOIN fts_search f ON v.chunk_id = f.chunk_id
+				r.chunk_id,
+				r.document_id,
+				r.content,
+				r.vector_rank,
+				r.fts_rank,
+				r.rrf_score,
+				d.title AS document_title
+			FROM rrf r
+			JOIN documents d ON d.id = r.document_id
+			WHERE d.tenant_id = '%s'
+			ORDER BY r.rrf_score DESC
+			LIMIT %d`,
+			vecStr, params.TenantID, vecStr, params.TopK*3,
+			params.TenantID, params.TopK*3,
+			params.TopK*3, params.TopK*3,
+			params.RRFConstant, params.TopK*3,
+			params.RRFConstant, params.TopK*3,
+			params.TenantID, params.TopK,
 		)
-		SELECT
-			r.chunk_id,
-			r.document_id,
-			r.content,
-			r.vector_rank,
-			r.fts_rank,
-			r.rrf_score,
-			d.title AS document_title
-		FROM rrf r
-		JOIN documents d ON d.id = r.document_id
-		WHERE d.tenant_id = '%s'
-		ORDER BY r.rrf_score DESC
-		LIMIT %d`,
-		vecStr, params.TenantID, vecStr, params.TopK*3, // vector CTE fetches 3x for RRF fusion headroom
-		params.TenantID, params.TopK*3, // fts CTE
-		params.TopK*3, params.TopK*3, // RRF penalization constants
-		params.RRFConstant, params.TopK*3,
-		params.RRFConstant, params.TopK*3,
-		params.TenantID, params.TopK, // final JOIN on documents: second tenant guard
-	)
+		queryArgs = append(queryArgs, pgFTSQuery(params.QueryText))
+	} else {
+		// Fallback to FTS only when pgvector is not available
+		ftsQuery := pgFTSQuery(params.QueryText)
+		if ftsQuery == "" {
+			searchSQL = fmt.Sprintf(`
+				SELECT
+					dc.id AS chunk_id,
+					dc.document_id,
+					dc.content,
+					0 AS vector_rank,
+					1 AS fts_rank,
+					1.0 AS rrf_score,
+					d.title AS document_title
+				FROM document_chunks dc
+				JOIN documents d ON d.id = dc.document_id
+				WHERE dc.tenant_id = '%s' AND d.tenant_id = '%s'
+				LIMIT %d`,
+				params.TenantID, params.TenantID, params.TopK,
+			)
+		} else {
+			searchSQL = fmt.Sprintf(`
+				WITH
+				fts_search AS (
+					SELECT
+						dc.id        AS chunk_id,
+						dc.document_id,
+						dc.content,
+						ROW_NUMBER() OVER (ORDER BY ts_rank(dc.content_tsv, query) DESC) AS rank
+					FROM document_chunks dc,
+						to_tsquery('english', ?) AS query
+					WHERE dc.tenant_id = '%s'
+					  AND dc.content_tsv @@ query
+					ORDER BY ts_rank(dc.content_tsv, query) DESC
+					LIMIT %d
+				)
+				SELECT
+					f.chunk_id,
+					f.document_id,
+					f.content,
+					0 AS vector_rank,
+					f.rank AS fts_rank,
+					(1.0 / (%d + f.rank)) AS rrf_score,
+					d.title AS document_title
+				FROM fts_search f
+				JOIN documents d ON d.id = f.document_id
+				WHERE d.tenant_id = '%s'
+				ORDER BY rrf_score DESC
+				LIMIT %d`,
+				params.TenantID, params.TopK*3,
+				params.RRFConstant,
+				params.TenantID, params.TopK,
+			)
+			queryArgs = append(queryArgs, ftsQuery)
+		}
+	}
 
-	// Use safe parameterized query for the FTS part (tsvector)
-	rows, err := r.db.WithContext(ctx).Raw(searchSQL, pgFTSQuery(params.QueryText)).Rows()
+	// Use safe parameterized query
+	rows, err := r.db.WithContext(ctx).Raw(searchSQL, queryArgs...).Rows()
 	if err != nil {
 		return nil, fmt.Errorf("hybrid search failed: %w", err)
 	}
@@ -231,7 +302,7 @@ func pgvectorFormat(embedding []float32) string {
 }
 
 // pgFTSQuery converts a plain-text query to a PostgreSQL tsquery-compatible string.
-// Joins words with '&' for AND logic; removes special chars.
+// Joins words with '|' for OR logic; removes special chars.
 func pgFTSQuery(text string) string {
 	words := strings.Fields(text)
 	for i, w := range words {
@@ -252,7 +323,7 @@ func pgFTSQuery(text string) string {
 	if len(valid) == 0 {
 		return ""
 	}
-	return strings.Join(valid, " & ")
+	return strings.Join(valid, " | ")
 }
 
 func (r *documentRepository) Delete(ctx context.Context, tenantID, docID uuid.UUID) error {

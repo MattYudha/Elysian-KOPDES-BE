@@ -153,6 +153,17 @@ blockchain:
 # PostgreSQL: localhost:5432 (trust auth for dev)
 # Redis: localhost:6379
 
+### 🏛️ Nemesis DB Setup (Ground Truth 1 Juta Data)
+Untuk menjalankan fungsi QA Gate dan pencarian berbasis kecocokan samar, Anda perlu memulihkan (restore) data ground truth ke PostgreSQL lokal Anda:
+1. Buat database `nemesis_db` (gunakan PostgreSQL CLI atau pgAdmin):
+   ```bash
+   createdb -U postgres nemesis_db
+   ```
+2. Jalankan perintah `pg_restore` untuk mengimpor data terkompresi (~40MB) berisi 999.998 baris data RUP/procurement & 3 baris standar harga dari file:
+   ```bash
+   pg_restore -U postgres -h localhost -d nemesis_db -v migrations/nemesis_db.dump
+   ```
+
 # 2. Install dependencies
 go mod tidy
 

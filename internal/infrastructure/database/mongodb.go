@@ -2,15 +2,18 @@ package database
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log"
+	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
+	"github.com/Elysian-Rebirth/backend-go/internal/config"
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/mongo"
 	"go.mongodb.org/mongo-driver/mongo/options"
-	"github.com/Elysian-Rebirth/backend-go/internal/config"
 )
 
 type StagingStatus string
@@ -18,6 +21,7 @@ type StagingStatus string
 const (
 	StatusPendingQA StagingStatus = "PENDING_QA"
 	StatusApproved  StagingStatus = "APPROVED"
+	mockStoreFilePath             = "tmp/staging_documents_mock.json"
 )
 
 type StagingDocument struct {
@@ -63,11 +67,13 @@ func NewMongoClient(cfg *config.Config) (*MongoClient, error) {
 
 	if err != nil {
 		log.Printf("⚠️ MongoDB Staging Warning: Could not connect to real MongoDB (URI: %s). Falling back to resilient in-memory Staging Stubs: %v", uri, err)
-		return &MongoClient{
+		mClient := &MongoClient{
 			dbName:    dbName,
 			isMock:    true,
 			mockStore: make(map[string]*StagingDocument),
-		}, nil
+		}
+		mClient.loadMockStore()
+		return mClient, nil
 	}
 
 	log.Printf("MongoDB Staging Area connected successfully (DB: %s)", dbName)
@@ -113,8 +119,9 @@ func (m *MongoClient) SaveDocument(ctx context.Context, doc *StagingDocument) er
 
 	if m.isMock {
 		m.mockMutex.Lock()
-		defer m.mockMutex.Unlock()
 		m.mockStore[doc.ID] = doc
+		m.mockMutex.Unlock()
+		m.saveMockStore()
 		log.Printf("[Mock Mongo] Saved document %s to in-memory staging", doc.ID)
 		return nil
 	}
@@ -152,13 +159,15 @@ func (m *MongoClient) GetDocument(ctx context.Context, id string) (*StagingDocum
 func (m *MongoClient) UpdateText(ctx context.Context, id string, text string) error {
 	if m.isMock {
 		m.mockMutex.Lock()
-		defer m.mockMutex.Unlock()
 		doc, exists := m.mockStore[id]
 		if !exists {
+			m.mockMutex.Unlock()
 			return mongo.ErrNoDocuments
 		}
 		doc.RawText = text
 		doc.UpdatedAt = time.Now().UTC()
+		m.mockMutex.Unlock()
+		m.saveMockStore()
 		log.Printf("[Mock Mongo] Updated raw text for document %s in-memory", id)
 		return nil
 	}
@@ -184,14 +193,16 @@ func (m *MongoClient) UpdateText(ctx context.Context, id string, text string) er
 func (m *MongoClient) ApproveDocument(ctx context.Context, id string, approvedBy string) error {
 	if m.isMock {
 		m.mockMutex.Lock()
-		defer m.mockMutex.Unlock()
 		doc, exists := m.mockStore[id]
 		if !exists {
+			m.mockMutex.Unlock()
 			return mongo.ErrNoDocuments
 		}
 		doc.Status = StatusApproved
 		doc.ApprovedBy = approvedBy
 		doc.UpdatedAt = time.Now().UTC()
+		m.mockMutex.Unlock()
+		m.saveMockStore()
 		log.Printf("[Mock Mongo] Approved document %s by %s in-memory", id, approvedBy)
 		return nil
 	}
@@ -220,4 +231,56 @@ func (m *MongoClient) Close(ctx context.Context) error {
 		return nil
 	}
 	return m.client.Disconnect(ctx)
+}
+
+func (m *MongoClient) loadMockStore() {
+	m.mockMutex.Lock()
+	defer m.mockMutex.Unlock()
+
+	dir := filepath.Dir(mockStoreFilePath)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		log.Printf("[Mock Mongo] Failed to create directory for mock store: %v", err)
+		return
+	}
+
+	file, err := os.Open(mockStoreFilePath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return
+		}
+		log.Printf("[Mock Mongo] Failed to open mock store file: %v", err)
+		return
+	}
+	defer file.Close()
+
+	decoder := json.NewDecoder(file)
+	if err := decoder.Decode(&m.mockStore); err != nil {
+		log.Printf("[Mock Mongo] Failed to decode mock store file: %v", err)
+		return
+	}
+	log.Printf("[Mock Mongo] Loaded %d documents from local disk persistent mock store", len(m.mockStore))
+}
+
+func (m *MongoClient) saveMockStore() {
+	m.mockMutex.RLock()
+	defer m.mockMutex.RUnlock()
+
+	dir := filepath.Dir(mockStoreFilePath)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		log.Printf("[Mock Mongo] Failed to create directory for mock store: %v", err)
+		return
+	}
+
+	file, err := os.Create(mockStoreFilePath)
+	if err != nil {
+		log.Printf("[Mock Mongo] Failed to create mock store file: %v", err)
+		return
+	}
+	defer file.Close()
+
+	encoder := json.NewEncoder(file)
+	encoder.SetIndent("", "  ")
+	if err := encoder.Encode(m.mockStore); err != nil {
+		log.Printf("[Mock Mongo] Failed to encode mock store: %v", err)
+	}
 }

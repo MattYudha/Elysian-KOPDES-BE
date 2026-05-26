@@ -77,7 +77,12 @@ func (uc *workflowUseCase) Update(ctx context.Context, id string, req dto.SaveWo
 		return nil, err
 	}
 
-	workflow.Name = req.Name
+	if req.Name != "" {
+		workflow.Name = req.Name
+	}
+	if req.Status != "" {
+		workflow.Status = req.Status
+	}
 
 	if err := uc.repo.Update(ctx, workflow); err != nil {
 		return nil, err

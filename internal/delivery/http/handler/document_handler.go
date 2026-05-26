@@ -244,13 +244,14 @@ func (h *DocumentHandler) UpdateText(c *gin.Context) {
 	var req struct {
 		ExtractedText string `json:"extracted_text"`
 		Title         string `json:"title"`
+		Status        string `json:"status"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, ErrorResponse{Error: err.Error()})
 		return
 	}
 
-	err = h.usecase.UpdateText(c.Request.Context(), tenantID, user.ID, docID, req.ExtractedText, req.Title)
+	err = h.usecase.UpdateText(c.Request.Context(), tenantID, user.ID, docID, req.ExtractedText, req.Title, req.Status)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, ErrorResponse{Error: err.Error()})
 		return

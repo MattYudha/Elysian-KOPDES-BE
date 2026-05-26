@@ -18,6 +18,7 @@ import (
 type MockDocumentRepository struct {
 	CreateFunc       func(ctx context.Context, doc *domain.Document) error
 	UpdateStatusFunc func(ctx context.Context, id uuid.UUID, status string, metadata map[string]interface{}) error
+	UpdateTitleFunc  func(ctx context.Context, id uuid.UUID, title string) error
 	StoreChunksFunc  func(ctx context.Context, chunks []domain.DocumentChunk) error
 	FindByTenantFunc func(ctx context.Context, tenantID string, limit, offset int) ([]*domain.Document, int64, error)
 	FindByIDFunc     func(ctx context.Context, id string) (*domain.Document, error)
@@ -42,6 +43,13 @@ func (m *MockDocumentRepository) Delete(ctx context.Context, tenantID, docID uui
 func (m *MockDocumentRepository) UpdateStatus(ctx context.Context, id uuid.UUID, status string, metadata map[string]interface{}) error {
 	if m.UpdateStatusFunc != nil {
 		return m.UpdateStatusFunc(ctx, id, status, metadata)
+	}
+	return nil
+}
+
+func (m *MockDocumentRepository) UpdateTitle(ctx context.Context, id uuid.UUID, title string) error {
+	if m.UpdateTitleFunc != nil {
+		return m.UpdateTitleFunc(ctx, id, title)
 	}
 	return nil
 }

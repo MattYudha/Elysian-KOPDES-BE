@@ -18,6 +18,7 @@ import (
 	"github.com/Elysian-Rebirth/backend-go/migrations"
 	"github.com/pressly/goose/v3"
 	"gorm.io/gorm"
+	"github.com/hibiken/asynq"
 
 	"github.com/Elysian-Rebirth/backend-go/internal/infrastructure/agent"
 	"github.com/Elysian-Rebirth/backend-go/internal/infrastructure/blockchain"
@@ -36,6 +37,7 @@ import (
 	"github.com/Elysian-Rebirth/backend-go/internal/usecase/rag"
 	"github.com/Elysian-Rebirth/backend-go/internal/usecase/swarm"
 	"github.com/Elysian-Rebirth/backend-go/internal/usecase/workflow"
+	actionCenterUsecase "github.com/Elysian-Rebirth/backend-go/internal/usecase/action_center"
 	"github.com/gin-contrib/cors"
 	"github.com/gin-gonic/gin"
 )
@@ -305,6 +307,23 @@ func main() {
 	asynqWorker.RegisterHandler(swarm.TypeCommitSwarmToBlockchain, swarmTaskHandler.HandleCommitSwarmToBlockchain)
 	log.Printf("Asynq Swarm Worker handlers registered")
 
+	// Register ML feedback loop task handler
+	asynqWorker.RegisterHandler("ml:update_memory_pack", func(ctx context.Context, t *asynq.Task) error {
+		log.Printf("[MQ-Asynq] Processing ml:update_memory_pack task from Redis Asynq...")
+		if rc, ok := redisCache.(*cache.RedisCache); ok {
+			err := rc.GetClient().LPush(ctx, "ml:update_memory_pack", t.Payload()).Err()
+			if err != nil {
+				log.Printf("[MQ-Asynq] ERROR: Failed to LPush task payload to Redis: %v", err)
+				return err
+			}
+			log.Printf("[MQ-Asynq] Successfully forwarded task payload to Redis list 'ml:update_memory_pack'")
+		} else {
+			log.Printf("[MQ-Asynq] ERROR: Cache is not Redis")
+		}
+		return nil
+	})
+	log.Printf("Asynq ML Feedback loop handler registered")
+
 	// Start the background Asynq worker process
 	go func() {
 		if err := asynqWorker.Start(); err != nil {
@@ -316,6 +335,11 @@ func main() {
 	swarmUsecase := swarm.NewSwarmUsecase(swarmRepo, overrideRepo, redisCache, bcService, asynqClient, nftService)
 	swarmHandler := handler.NewSwarmHandler(swarmUsecase, redisCache)
 	blockchainHandler := handler.NewBlockchainHandler(swarmRepo, bcService)
+
+	// Action Center Components
+	actionItemRepo := postgresRepo.NewActionItemRepository(db)
+	actionCenterUseCase := actionCenterUsecase.NewActionCenterUseCase(actionItemRepo, asynqClient)
+	actionCenterHandler := handler.NewActionCenterHandler(actionCenterUseCase)
 
 	// Dashboard, Chat & Agent Components
 	dashboardUseCase := dashboard.NewDashboardUseCase(db)
@@ -350,6 +374,7 @@ func main() {
 		blockchainHandler,
 		nemesisHandler,
 		guardrailHandler,
+		actionCenterHandler,
 		authMiddleware,
 	)
 

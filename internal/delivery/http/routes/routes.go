@@ -27,6 +27,7 @@ func SetupRoutes(
 	blockchainHandler *handler.BlockchainHandler,
 	nemesisHandler *handler.NemesisHandler,
 	guardrailHandler *handler.GuardrailHandler,
+	actionCenterHandler *handler.ActionCenterHandler,
 	authMiddleware gin.HandlerFunc,
 ) {
 	// Swagger
@@ -174,6 +175,14 @@ func SetupRoutes(
 			nemesis.Use(authMiddleware, middleware.TenantMiddleware())
 			{
 				nemesis.GET("/query", nemesisHandler.Query)
+			}
+
+			// Action Center (Strict Multi-Tenancy Enforced)
+			actionCenter := v1.Group("/action-center")
+			actionCenter.Use(authMiddleware, middleware.TenantMiddleware())
+			{
+				actionCenter.GET("/items", actionCenterHandler.List)
+				actionCenter.POST("/items/:id/resolve", actionCenterHandler.Resolve)
 			}
 
 			// Guardrails (Strict Multi-Tenancy Enforced)
