@@ -64,3 +64,10 @@ postman/
 # ─── Cleanup Script ─────────────────────────────────────────────
 cleanup.bat
 server
+
+# ─── Junk / Temp files ──────────────────────────────────────────
+powershell.bat
+query_*.py
+nemesis_backup/
+scratch/
+test_server
