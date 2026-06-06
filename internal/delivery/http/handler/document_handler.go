@@ -253,6 +253,7 @@ func (h *DocumentHandler) UpdateText(c *gin.Context) {
 
 	err = h.usecase.UpdateText(c.Request.Context(), tenantID, user.ID, docID, req.ExtractedText, req.Title, req.Status)
 	if err != nil {
+		log.Printf("ERROR in UpdateText (docID: %s): %v\n", docIDStr, err)
 		c.JSON(http.StatusInternalServerError, ErrorResponse{Error: err.Error()})
 		return
 	}
