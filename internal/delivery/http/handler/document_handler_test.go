@@ -18,7 +18,7 @@ import (
 type MockDocumentUsecase struct {
 	GetUploadURLFunc  func(ctx context.Context, tenantID, userID uuid.UUID, fileName string) (string, string, error)
 	ConfirmUploadFunc func(ctx context.Context, tenantID, userID uuid.UUID, title, objectKey, category string) (*domain.Document, error)
-	ListDocumentsFunc func(ctx context.Context, tenantID string, limit, offset int) ([]*domain.Document, int64, error)
+	ListDocumentsFunc func(ctx context.Context, tenantID uuid.UUID, limit, offset int) ([]*domain.Document, int64, error)
 	ApproveFunc       func(ctx context.Context, tenantID, docID uuid.UUID) error
 	DeleteFunc        func(ctx context.Context, tenantID, docID uuid.UUID) error
 	UpdateTextFunc    func(ctx context.Context, tenantID, userID, docID uuid.UUID, text string, title string, status string) error
@@ -33,7 +33,7 @@ func (m *MockDocumentUsecase) ConfirmUpload(ctx context.Context, tenantID, userI
 	return m.ConfirmUploadFunc(ctx, tenantID, userID, title, objectKey, category)
 }
 
-func (m *MockDocumentUsecase) ListDocuments(ctx context.Context, tenantID string, limit, offset int) ([]*domain.Document, int64, error) {
+func (m *MockDocumentUsecase) ListDocuments(ctx context.Context, tenantID uuid.UUID, limit, offset int) ([]*domain.Document, int64, error) {
 	return m.ListDocumentsFunc(ctx, tenantID, limit, offset)
 }
 
@@ -139,7 +139,7 @@ func TestDocumentHandler_Approve(t *testing.T) {
 			t.Fatalf("failed to parse response body: %v", err)
 		}
 
-		if resp["error"] != "approval logic failed" {
+		if resp["error"] != "An internal server error occurred" {
 			t.Errorf("unexpected error message: %v", resp)
 		}
 	})

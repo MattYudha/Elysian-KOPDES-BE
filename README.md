@@ -176,6 +176,33 @@ go run cmd/server/main.go
 
 # 5. Server starts on
 http://localhost:7777
+
+### 🐳 Production Docker Deployment
+Infrastruktur Docker produksi telah diselaraskan dengan praktik terbaik keamanan:
+- **Jaringan Terisolasi (`backend_net`):** Jaringan internal diatur dengan parameter `internal: true`. PostgreSQL dan Redis hanya terhubung ke jaringan internal (`backend_net`) sehingga terisolasi penuh dari lalu lintas eksternal. Hanya service web backend (`app`) yang memiliki akses ganda ke `frontend_net` dan `backend_net` untuk menerima lalu lintas API secara eksternal.
+- **Sistem Pengguna Non-Root (`appuser`):** Container aplikasi berjalan menggunakan system user non-root `appuser` (dalam grup `appgroup`), mencegah privilege escalation pada container host.
+- **Resource Limits:** Masing-masing container dibatasi penggunaan CPU dan memory di tingkat orchestrator untuk menjamin stabilitas dan ketahanan sistem.
+
+#### 🚀 Urutan Eksekusi Deployment Produksi
+Saat Anda melakukan git push dan menerapkan arsitektur baru ini ke server produksi, jalankan perintah berikut secara berurutan di terminal server:
+
+1. **Jalankan migrasi database baru:**
+   ```bash
+   # Memasang indeks baru di database produksi menggunakan goose
+   goose -dir migrations postgres "postgres://username:password@host:port/dbname?sslmode=disable" up
+   ```
+
+2. **Bangun ulang container tanpa menggunakan cache:**
+   ```bash
+   # Menjamin perubahan non-root user (appuser) dan konfigurasi session pooling termuat sempurna
+   docker-compose -f docker-compose.prod.yml build --no-cache
+   ```
+
+3. **Nyalakan kembali seluruh layanan:**
+   ```bash
+   # Jalankan semua layanan yang telah diupdate dalam mode daemon
+   docker-compose -f docker-compose.prod.yml up -d
+   ```
 ```
 
 ---
@@ -208,6 +235,9 @@ http://localhost:7777
 
 ## 🔐 Security
 
+- **Penyelarasan Tenant ID (Strict UUID Type):** Parameter `tenantID` diselaraskan secara ketat sebagai tipe `uuid.UUID` pada layer HTTP handler dan usecase. Ini mencegah risiko SQL injection dan input malformed di level API entry point.
+- **API Pagination Protection:** Pembatasan ketat pada parameter `limit` maksimal **100** (default `20`) diterapkan untuk mencegah eksploitasi kehabisan memori (DoS/OOM) pada endpoint list data (misal: `/api/v1/documents`).
+- **Sanitasi Error HTTP 500 (Anti Information Disclosure):** Penanganan error internal (HTTP 500) disanitasi secara generik sehingga hanya mengembalikan `"An internal server error occurred"`. Detail error asli dialihkan ke secure logger backend untuk menghindari kebocoran detail infrastruktur internal ke pengguna.
 - **Password Hashing:** Argon2id (memory=64MB, iterations=3, parallelism=4)
 - **JWT:** RS256 asymmetric, 15min access / 30day refresh
 - **Cookies:** HttpOnly, Secure, SameSite=Strict

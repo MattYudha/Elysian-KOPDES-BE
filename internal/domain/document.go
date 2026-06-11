@@ -72,7 +72,7 @@ type HybridSearchResult struct {
 type DocumentUsecase interface {
 	GetUploadURL(ctx context.Context, tenantID, userID uuid.UUID, fileName string) (presignedURL string, objectKey string, err error)
 	ConfirmUpload(ctx context.Context, tenantID, userID uuid.UUID, title, objectKey string, category string) (*Document, error)
-	ListDocuments(ctx context.Context, tenantID string, limit, offset int) ([]*Document, int64, error)
+	ListDocuments(ctx context.Context, tenantID uuid.UUID, limit, offset int) ([]*Document, int64, error)
 	Approve(ctx context.Context, tenantID, docID uuid.UUID) error
 	Delete(ctx context.Context, tenantID, docID uuid.UUID) error
 	UpdateText(ctx context.Context, tenantID, userID, docID uuid.UUID, text string, title string, status string) error

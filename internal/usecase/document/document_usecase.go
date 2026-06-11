@@ -93,8 +93,8 @@ func (u *documentUsecase) ConfirmUpload(ctx context.Context, tenantID, userID uu
 }
 
 // ListDocuments returns paginated documents for a given tenant.
-func (u *documentUsecase) ListDocuments(ctx context.Context, tenantID string, limit, offset int) ([]*domain.Document, int64, error) {
-	return u.repo.FindByTenant(ctx, tenantID, limit, offset)
+func (u *documentUsecase) ListDocuments(ctx context.Context, tenantID uuid.UUID, limit, offset int) ([]*domain.Document, int64, error) {
+	return u.repo.FindByTenant(ctx, tenantID.String(), limit, offset)
 }
 
 // Approve reviews a document that is pending QA, and triggers vector embedding.

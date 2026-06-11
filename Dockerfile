@@ -14,18 +14,17 @@ WORKDIR /app
 COPY go.mod go.sum ./
 RUN go mod download
 
-# Cache bust: increment this when you need a full rebuild
-# v5 - force rebuild: CORS hardcoded in main.go
-ARG CACHEBUST=5
-
-# Copy source and build
+# Copy source and build (sensitive files filtered by .dockerignore)
 COPY . .
 RUN CGO_ENABLED=0 GOOS=linux go build -a -installsuffix cgo -o server ./cmd/server/main.go
 
-# ── Stage 2: Run ─────────────────────────────────────────────────
+# ── Stage 2: Run (Production Optimized) ──────────────────────────
 FROM alpine:3.19
 
 RUN apk --no-cache add ca-certificates tzdata
+
+# Security: Create a non-root system user and group
+RUN addgroup -S appgroup && adduser -S appuser -G appgroup
 
 WORKDIR /app
 
@@ -35,7 +34,13 @@ COPY --from=builder /app/server .
 # Copy config directory so Viper can find config.yml at runtime
 COPY --from=builder /app/config ./config
 
+# Security: Ensure ownership is set to the non-root user
+RUN chown -R appuser:appgroup /app
+
 # Expose port (must match PORT env var set in Railway Variables)
 EXPOSE 7777
+
+# Security: Switch to the non-root user
+USER appuser
 
 CMD ["./server"]

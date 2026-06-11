@@ -50,7 +50,8 @@ func (h *DocumentHandler) Presign(c *gin.Context) {
 
 	presignedURL, objectKey, err := h.usecase.GetUploadURL(c.Request.Context(), tenantID, user.ID, filename)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, ErrorResponse{Error: "Failed to generate presigned URL: " + err.Error()})
+		log.Printf("ERROR in Presign (tenantID: %s, user: %s): %v\n", tenantIDStr, user.ID, err)
+		c.JSON(http.StatusInternalServerError, ErrorResponse{Error: "An internal server error occurred"})
 		return
 	}
 
@@ -68,8 +69,7 @@ func (h *DocumentHandler) Presign(c *gin.Context) {
 // @Accept       json
 // @Produce      json
 // @Param        request body ConfirmUploadRequest true "Confirm Upload Request"
-// @Success      202  {object}  map[string]interface{}
-// @Failure      400  {object}  ErrorResponse
+// @Summary      Confirm S3 upload and trigger vectorization
 // @Security     BearerAuth
 // @Router       /api/v1/documents/confirm [post]
 type ConfirmUploadRequest struct {
@@ -96,7 +96,8 @@ func (h *DocumentHandler) ConfirmUpload(c *gin.Context) {
 
 	doc, err := h.usecase.ConfirmUpload(c.Request.Context(), tenantID, user.ID, req.Title, req.ObjectKey, req.Category)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, ErrorResponse{Error: err.Error()})
+		log.Printf("ERROR in ConfirmUpload (tenantID: %s, user: %s): %v\n", tenantIDStr, user.ID, err)
+		c.JSON(http.StatusInternalServerError, ErrorResponse{Error: "An internal server error occurred"})
 		return
 	}
 
@@ -117,13 +118,29 @@ func (h *DocumentHandler) ConfirmUpload(c *gin.Context) {
 // @Security     BearerAuth
 // @Router       /api/v1/documents [get]
 func (h *DocumentHandler) List(c *gin.Context) {
-	tenantID := middleware.MustGetTenantIDFromContext(c)
-	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "20"))
-	offset, _ := strconv.Atoi(c.DefaultQuery("offset", "0"))
+	tenantIDStr := middleware.MustGetTenantIDFromContext(c)
+	tenantID, err := uuid.Parse(tenantIDStr)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, ErrorResponse{Error: "Invalid X-Tenant-ID header"})
+		return
+	}
+
+	limit, err := strconv.Atoi(c.DefaultQuery("limit", "20"))
+	if err != nil || limit <= 0 {
+		limit = 20
+	} else if limit > 100 {
+		limit = 100 // Prevent memory exhaustion / DoS
+	}
+
+	offset, err := strconv.Atoi(c.DefaultQuery("offset", "0"))
+	if err != nil || offset < 0 {
+		offset = 0
+	}
 
 	docs, total, err := h.usecase.ListDocuments(c.Request.Context(), tenantID, limit, offset)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, ErrorResponse{Error: err.Error()})
+		log.Printf("ERROR in List (tenantID: %s): %v\n", tenantIDStr, err)
+		c.JSON(http.StatusInternalServerError, ErrorResponse{Error: "An internal server error occurred"})
 		return
 	}
 
@@ -164,7 +181,8 @@ func (h *DocumentHandler) Approve(c *gin.Context) {
 
 	err = h.usecase.Approve(c.Request.Context(), tenantID, docID)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, ErrorResponse{Error: err.Error()})
+		log.Printf("ERROR in Approve (tenantID: %s, docID: %s): %v\n", tenantIDStr, docIDStr, err)
+		c.JSON(http.StatusInternalServerError, ErrorResponse{Error: "An internal server error occurred"})
 		return
 	}
 
@@ -202,7 +220,8 @@ func (h *DocumentHandler) Delete(c *gin.Context) {
 
 	err = h.usecase.Delete(c.Request.Context(), tenantID, docID)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, ErrorResponse{Error: err.Error()})
+		log.Printf("ERROR in Delete (tenantID: %s, docID: %s): %v\n", tenantIDStr, docIDStr, err)
+		c.JSON(http.StatusInternalServerError, ErrorResponse{Error: "An internal server error occurred"})
 		return
 	}
 
@@ -235,11 +254,9 @@ func (h *DocumentHandler) UpdateText(c *gin.Context) {
 	}
 
 	var docID uuid.UUID
-	if _, err = uuid.Parse(docIDStr); err != nil {
+	if docID, err = uuid.Parse(docIDStr); err != nil {
 		// Non-UUID (e.g. "draft-1"), resolve to deterministic draft UUID
 		docID = uuid.NewSHA1(uuid.NameSpaceDNS, []byte("draft-"+tenantIDStr+"-"+docIDStr))
-	} else {
-		docID, _ = uuid.Parse(docIDStr)
 	}
 
 	var req struct {
@@ -254,8 +271,8 @@ func (h *DocumentHandler) UpdateText(c *gin.Context) {
 
 	err = h.usecase.UpdateText(c.Request.Context(), tenantID, user.ID, docID, req.ExtractedText, req.Title, req.Status)
 	if err != nil {
-		log.Printf("ERROR in UpdateText (docID: %s): %v\n", docIDStr, err)
-		c.JSON(http.StatusInternalServerError, ErrorResponse{Error: err.Error()})
+		log.Printf("ERROR in UpdateText (tenantID: %s, user: %s, docID: %s): %v\n", tenantIDStr, user.ID, docIDStr, err)
+		c.JSON(http.StatusInternalServerError, ErrorResponse{Error: "An internal server error occurred"})
 		return
 	}
 
@@ -285,16 +302,15 @@ func (h *DocumentHandler) GetRaw(c *gin.Context) {
 	}
 
 	var docID uuid.UUID
-	if _, err = uuid.Parse(docIDStr); err != nil {
+	if docID, err = uuid.Parse(docIDStr); err != nil {
 		// Non-UUID (e.g. "draft-1"), resolve to deterministic draft UUID
 		docID = uuid.NewSHA1(uuid.NameSpaceDNS, []byte("draft-"+tenantIDStr+"-"+docIDStr))
-	} else {
-		docID, _ = uuid.Parse(docIDStr)
 	}
 
 	text, hash, err := h.usecase.GetRaw(c.Request.Context(), tenantID, docID)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, ErrorResponse{Error: err.Error()})
+		log.Printf("ERROR in GetRaw (tenantID: %s, docID: %s): %v\n", tenantIDStr, docIDStr, err)
+		c.JSON(http.StatusInternalServerError, ErrorResponse{Error: "An internal server error occurred"})
 		return
 	}
 
