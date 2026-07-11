@@ -42,7 +42,7 @@ func SeedAdmin(db *gorm.DB) error {
 				userID = uuid.New()
 				newUser := domain.User{
 					ID:           userID,
-					FullName:     "Super Admin",
+					FullName:     "Pengurus Koperasi",
 					Email:        email,
 					PasswordHash: hashedPassword,
 					CreatedAt:    time.Now(),
@@ -75,7 +75,7 @@ func SeedAdmin(db *gorm.DB) error {
 		}
 
 		// Ensure default tenants exist and assign admin role
-		tenantsToSeed := []string{"System", "Workspace A", "Workspace B"}
+		tenantsToSeed := []string{"Koperasi Tani Makmur", "Koperasi Desa Jaya", "Koperasi Sejahtera"}
 		for _, name := range tenantsToSeed {
 			type TenantTemp struct {
 				ID uuid.UUID `gorm:"column:id"`

@@ -22,8 +22,8 @@ type Client struct {
 func NewClient(apiKey string) *Client {
 	return &Client{
 		apiKey:    apiKey,
-		baseURL:   "https://api.minimax.io/v1",
-		modelName: "MiniMax-M2.5",
+		baseURL:   "https://ai-litellm-app.dev.ciptadusa.com/v1",
+		modelName: "kr/MiniMax-M2.5",
 		client: &http.Client{
 			Timeout: 60 * time.Second,
 		},
@@ -32,8 +32,7 @@ func NewClient(apiKey string) *Client {
 
 type EmbeddingRequest struct {
 	Model string   `json:"model"`
-	Type  string   `json:"type"`
-	Texts []string `json:"texts"`
+	Input []string `json:"input"`
 }
 
 type BaseResp struct {
@@ -41,9 +40,13 @@ type BaseResp struct {
 	StatusMsg  string `json:"status_msg"`
 }
 
+type EmbeddingData struct {
+	Embedding []float32 `json:"embedding"`
+}
+
 type EmbeddingResponse struct {
-	Vectors  [][]float32 `json:"vectors"`
-	BaseResp BaseResp    `json:"base_resp"`
+	Data     []EmbeddingData `json:"data"`
+	BaseResp BaseResp        `json:"base_resp"`
 }
 
 func (c *Client) EmbedQuery(ctx context.Context, query string) ([]float32, error) {
@@ -83,9 +86,8 @@ func (c *Client) EmbedBatch(ctx context.Context, texts []string, embedType strin
 		embedType = "db"
 	}
 	reqBody := EmbeddingRequest{
-		Model: "embo-01",
-		Type:  embedType,
-		Texts: texts,
+		Model: "text-embedding-3-small", // Assuming LiteLLM standard embedding model
+		Input: texts,
 	}
 	reqJSON, err := json.Marshal(reqBody)
 	if err != nil {
@@ -106,7 +108,7 @@ func (c *Client) EmbedBatch(ctx context.Context, texts []string, embedType strin
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("minimax api returned status: %d", resp.StatusCode)
+		return nil, fmt.Errorf("litellm api returned status: %d", resp.StatusCode)
 	}
 
 	var embedResp EmbeddingResponse
@@ -114,19 +116,12 @@ func (c *Client) EmbedBatch(ctx context.Context, texts []string, embedType strin
 		return nil, err
 	}
 
-	if embedResp.BaseResp.StatusCode != 0 {
-		log.Printf("⚠️ Minimax API Warning: %s (code %d). Falling back to mock embeddings for query/document.", embedResp.BaseResp.StatusMsg, embedResp.BaseResp.StatusCode)
-		mockVectors := make([][]float32, len(texts))
-		for i := range texts {
-			mockVectors[i] = make([]float32, 1536)
-			for j := 0; j < 1536; j++ {
-				mockVectors[i][j] = 0.001 * float32(j % 10)
-			}
-		}
-		return mockVectors, nil
+	vectors := make([][]float32, len(embedResp.Data))
+	for i, data := range embedResp.Data {
+		vectors[i] = data.Embedding
 	}
 
-	return embedResp.Vectors, nil
+	return vectors, nil
 }
 
 type ChatMessage struct {

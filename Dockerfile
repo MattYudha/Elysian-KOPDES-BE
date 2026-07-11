@@ -10,13 +10,9 @@ ENV GOTOOLCHAIN=auto
 
 WORKDIR /app
 
-# Cache dependencies first
-COPY go.mod go.sum ./
-RUN go mod download
-
 # Copy source and build (sensitive files filtered by .dockerignore)
 COPY . .
-RUN CGO_ENABLED=0 GOOS=linux go build -a -installsuffix cgo -o server ./cmd/server/main.go
+RUN CGO_ENABLED=0 GOOS=linux go build -mod=vendor -a -installsuffix cgo -o server ./cmd/server/main.go
 
 # ── Stage 2: Run (Production Optimized) ──────────────────────────
 FROM alpine:3.19

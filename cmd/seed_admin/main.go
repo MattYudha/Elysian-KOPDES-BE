@@ -62,7 +62,7 @@ func main() {
 				userID = uuid.New()
 				newUser := domain.User{
 					ID:           userID,
-					FullName:     "Super Admin",
+					FullName:     "Pengurus Koperasi",
 					Email:        email,
 					PasswordHash: hashedPassword,
 					CreatedAt:    time.Now(),
@@ -95,7 +95,7 @@ func main() {
 		}
 
 		// C. Check/Create Tenants and Assign Role
-		tenantsToSeed := []string{"System", "Workspace A", "Workspace B"}
+		tenantsToSeed := []string{"Koperasi Tani Makmur", "Koperasi Desa Jaya", "Koperasi Sejahtera"}
 		for _, name := range tenantsToSeed {
 			type TenantTemp struct {
 				ID uuid.UUID
