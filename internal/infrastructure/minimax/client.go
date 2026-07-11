@@ -23,7 +23,7 @@ func NewClient(apiKey string) *Client {
 	return &Client{
 		apiKey:    apiKey,
 		baseURL:   "https://ai-litellm-app.dev.ciptadusa.com/v1",
-		modelName: "kr/MiniMax-M2.5",
+		modelName: "kr/deepseek-3.2",
 		client: &http.Client{
 			Timeout: 60 * time.Second,
 		},
@@ -99,6 +99,7 @@ func (c *Client) EmbedBatch(ctx context.Context, texts []string, embedType strin
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("x-litellm-api-key", c.apiKey)
 	req.Header.Set("Authorization", "Bearer "+c.apiKey)
 
 	resp, err := c.client.Do(req)
@@ -221,6 +222,7 @@ func (c *Client) GenerateContent(ctx context.Context, systemInstruction string, 
 		return "", Usage{}, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("x-litellm-api-key", c.apiKey)
 	req.Header.Set("Authorization", "Bearer "+c.apiKey)
 
 	resp, err := c.client.Do(req)
